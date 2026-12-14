@@ -17,7 +17,7 @@ The platform is operated by **Jude Okolie** (the "operator"). Questions or conce
 
 - **Account details:** your name and email address. Your password is handled by the sign-in service (Netlify Identity); the platform never sees or stores it.
 - **Lab details:** lab name, short name, institution, department, web page, and the note sent with your lab request.
-- **Content you add:** protocols (with every saved version and review comments), photos and videos, inventory and usage logs, member roles, and tenure & promotion entries.
+- **Content you add:** protocols (with every saved version and review comments), photos and videos, files in student folders, messages, inventory and usage logs, member roles, and tenure & promotion entries.
 - **Activity records:** an activity log inside each lab (for example "edited protocol", "used 2 mL of ethanol"), last sign-in time, and usage counts (storage used, AI imports this month).
 
 ## Who can see what
@@ -25,6 +25,9 @@ The platform is operated by **Jude Okolie** (the "operator"). Questions or conce
 | Who | What they can see |
 |---|---|
 | **Members of your lab** | What your lab's roles allow: students see their own work and the lab's approved protocols; admins see what the lab owner grants; the lab owner (PI) sees the whole lab. |
+| **A student's folder** | That student, the lab owner (PI) and the lab's admins. Not other students, not other labs. |
+| **Lab channels** (#general, #announcements and any others) | Everyone in that lab. |
+| **Direct messages** | Only the two people in the conversation. The lab owner cannot read direct messages between other members, and they are not included in lab backups. |
 | **Your tenure & promotion record** | Only you. Not your students, not co-admins, not other labs, and not the operator through the platform. |
 | **Other labs** | Nothing from your lab. Every request is checked on the server, and labs are isolated from each other. |
 | **The operator (platform admin page)** | Only: lab name, short name, institution, department and web page; the requester's name, email and note; lab owner email(s); lab status; number of active members; storage used and AI imports this month. Used only to approve labs, contact owners, manage limits and keep the service running. |
@@ -46,7 +49,7 @@ Where the law allows, the affected lab owner will be told about any such access.
 - **Encrypted in transit:** all connections use HTTPS.
 - **Encrypted at rest:** the database and file storage are encrypted by the hosting provider.
 - **Server-side access control:** every request is checked against your lab membership and role. Hiding a button is never the only protection.
-- **Private files:** photos and videos are streamed only to signed-in members who are allowed to see them; there are no public links.
+- **Private files:** photos, videos and student-folder files are streamed only to signed-in members who are allowed to see them; there are no public links.
 - **Invitation-only labs:** people join a lab only when its owner or an authorized admin invites their email address.
 - **Reviewed new labs:** new lab spaces are approved by the platform admin to keep out spam and misuse.
 - **Version history:** every protocol save is kept, so changes can't silently overwrite earlier work.
@@ -58,12 +61,12 @@ If you use **AI import**, the CV or text you provide is sent to an AI model (Cla
 
 ## Backups and taking your data with you
 
-- **Download everything, any time:** lab owners can go to **Lab settings → Download full backup** for a complete file of the lab's data (members, protocols with all versions and comments, inventory and usage, activity, file list) plus their own tenure record. Faculty can also export their tenure record as CSV.
-- **Automatic weekly backup to your own Google Drive:** lab owners can connect their own Google account under **Lab settings**. The platform can only see the backup folder it creates there, and you can disconnect at any time.
+- **Download everything, any time:** lab owners can go to **Lab settings → Download full backup** for a complete file of the lab's data (members, protocols with all versions and comments, inventory and usage, activity, file lists, and channel messages) plus their own tenure record. Faculty can also export their tenure record as CSV.
+- **Automatic weekly backup to your own Google Drive:** lab owners can connect their own Google account under **Lab settings**. Photos, videos and every student-folder file are copied there too, one folder per student. The platform can only see the backup folder it creates there, and you can disconnect at any time.
 
 ## Deleting data
 
-- **Entries:** delete individual inventory items or tenure entries at any time. Protocols can be archived.
+- **Entries:** delete individual inventory items or tenure entries at any time. Protocols can be archived. Messages can be deleted by their author (and channel messages by the lab owner or admins). Students can delete their own uploads within 24 hours; after that, the lab owner or an admin can delete them.
 - **Leaving a lab:** a lab owner can mark a member as having left; their past work stays with the lab as part of its research record.
 - **Delete your lab:** the lab owner can permanently delete the lab under **Lab settings**. This removes all of its protocols, files, inventory, activity and memberships from the platform immediately.
 - **Delete your account:** under **My profile**. This removes your sign-in, your tenure record and your lab memberships. Work you contributed to a lab (such as protocols) stays with that lab under the name "Former member". Lab owners must delete their lab first.
@@ -74,6 +77,10 @@ If you use **AI import**, the CV or text you provide is sent to an AI model (Cla
 - **Check your institution's policies.** As a lab owner, you are responsible for making sure that storing your lab's data here meets your institution's rules on research data and student records.
 - **Don't store regulated data.** Do not upload protected health information, identifiable human-subject data, export-controlled or classified information, passwords, or financial account numbers.
 - Follow the [Code of Conduct](https://github.com/judebebo32/research-lab-hub/blob/main/CODE_OF_CONDUCT.md).
+
+## Email
+
+When the lab owner or an admin sends an announcement, it is emailed to the lab's active members. If the platform has an email service configured, the email is sent through it with the sender's address as the reply-to; otherwise the sender's own email app opens with everyone in BCC.
 
 ## Cookies
 

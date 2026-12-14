@@ -523,6 +523,17 @@ route("DELETE", "/inventory/:id", async ({ me, params }) => {
 });
 
 // --- media ---
+// Photos/videos in protocols and student-folder files share the lab's storage allowance.
+async function storageFull(labId, adding) {
+  const [lab] = await sql`SELECT storage_limit_mb FROM labs WHERE id = ${labId}`;
+  if (lab?.storage_limit_mb == null) return null;
+  const [{ used }] = await sql`
+    SELECT (SELECT COALESCE(SUM(size), 0) FROM media WHERE lab_id = ${labId})
+         + (SELECT COALESCE(SUM(size), 0) FROM student_files WHERE lab_id = ${labId}) AS used`;
+  if (Number(used) + adding <= lab.storage_limit_mb * 1024 * 1024) return null;
+  const cap = lab.storage_limit_mb >= 1024 ? lab.storage_limit_mb / 1024 + " GB" : lab.storage_limit_mb + " MB";
+  return `Your lab has used its ${cap} of file storage. Ask the platform admin for more space.`;
+}
 route("POST", "/media", async ({ me, body }) => {
   const type = String(body.content_type || "");
   const kind = type.startsWith("image/") ? "image" : type.startsWith("video/") ? "video" : null;
@@ -531,13 +542,8 @@ route("POST", "/media", async ({ me, body }) => {
   if (!size || size <= 0) return err("Empty file");
   if (size > MEDIA_MAX[kind]) return err(kind === "image" ? "That photo is too large even after resizing (max 3 MB). Try a JPG." : "That video is too large (max 300 MB). Trim it or upload a shorter clip.");
   const chunks = Math.ceil(size / MEDIA_CHUNK);
-  const [lab] = await sql`SELECT storage_limit_mb FROM labs WHERE id = ${me.lab_id}`;
-  if (lab.storage_limit_mb != null) {
-    const [{ used }] = await sql`SELECT COALESCE(SUM(size), 0)::float AS used FROM media WHERE lab_id = ${me.lab_id}`;
-    if (used + size > lab.storage_limit_mb * 1024 * 1024) {
-      return err(`Your lab has used its ${lab.storage_limit_mb >= 1024 ? lab.storage_limit_mb / 1024 + " GB" : lab.storage_limit_mb + " MB"} of photo/video storage. Ask the platform admin for more space.`, 413);
-    }
-  }
+  const full = await storageFull(me.lab_id, size);
+  if (full) return err(full, 413);
   const [m] = await sql`
     INSERT INTO media (lab_id, owner_id, filename, content_type, kind, size, chunk_size, chunks)
     VALUES (${me.lab_id}, ${me.id}, ${String(body.filename || kind).slice(0, 200)}, ${type}, ${kind}, ${size}, ${MEDIA_CHUNK}, ${chunks})
@@ -758,7 +764,8 @@ route("POST", "/labs/requests", async ({ me, body }) => {
 
 route("GET", "/lab", async ({ me }) => {
   const [lab] = await sql`SELECT * FROM labs WHERE id = ${me.lab_id}`;
-  const [{ used }] = await sql`SELECT COALESCE(SUM(size), 0)::float AS used FROM media WHERE lab_id = ${me.lab_id}`;
+  const [{ used }] = await sql`SELECT ((SELECT COALESCE(SUM(size), 0) FROM media WHERE lab_id = ${me.lab_id})
+    + (SELECT COALESCE(SUM(size), 0) FROM student_files WHERE lab_id = ${me.lab_id}))::float AS used`;
   const [{ ai }] = await sql`SELECT COUNT(*)::int AS ai FROM ai_jobs WHERE lab_id = ${me.lab_id} AND created_at >= date_trunc('month', NOW())`;
   return json({ ...lab, storage_used_mb: Math.round(used / 1024 / 1024), ai_used_this_month: ai });
 });
@@ -790,6 +797,10 @@ async function deleteLabFiles(labId) {
   const files = await sql`SELECT id, chunks FROM media WHERE lab_id = ${labId}`;
   const keys = files.flatMap((m) => Array.from({ length: m.chunks }, (_, n) => `${m.id}/${n}`));
   for (let i = 0; i < keys.length; i += 25) await Promise.all(keys.slice(i, i + 25).map((k) => store.delete(k).catch(() => {})));
+  const sfStore = studentStore();
+  const sf = await sql`SELECT id, chunks FROM student_files WHERE lab_id = ${labId}`;
+  const sfKeys = sf.flatMap((f) => Array.from({ length: f.chunks }, (_, n) => `${f.id}/${n}`));
+  for (let i = 0; i < sfKeys.length; i += 25) await Promise.all(sfKeys.slice(i, i + 25).map((k) => sfStore.delete(k).catch(() => {})));
 }
 route("DELETE", "/lab", async ({ me, body }) => {
   requireOwner(me);
@@ -828,7 +839,8 @@ route("GET", "/platform/labs", async ({ me }) => {
   const labs = await sql`
     SELECT l.*, r.email AS requester_email, r.full_name AS requester_name,
       (SELECT COUNT(*)::int FROM lab_members lm WHERE lm.lab_id = l.id AND lm.active) AS members,
-      (SELECT COALESCE(SUM(size), 0)::float FROM media md WHERE md.lab_id = l.id) AS storage_bytes,
+      ((SELECT COALESCE(SUM(size), 0) FROM media md WHERE md.lab_id = l.id)
+        + (SELECT COALESCE(SUM(size), 0) FROM student_files sf WHERE sf.lab_id = l.id))::float AS storage_bytes,
       (SELECT COUNT(*)::int FROM ai_jobs j WHERE j.lab_id = l.id AND j.created_at >= date_trunc('month', NOW())) AS ai_this_month,
       (SELECT string_agg(m.email, ', ') FROM lab_members lm JOIN members m ON m.id = lm.member_id WHERE lm.lab_id = l.id AND lm.role = 'owner') AS owners
     FROM labs l LEFT JOIN members r ON r.id = l.requested_by
@@ -1135,6 +1147,359 @@ route("DELETE", "/pi-activities/:id", async ({ me, params }) => {
   if (!a) notFound();
   return json({ ok: true });
 }, { lab: false });
+
+
+// ---------- student folders ----------
+// One private folder per student per lab: the student, the lab owner and lab admins can open it.
+const STUDENT_FILE_MAX = 300 * 1024 * 1024;
+const studentStore = () => getStore({ name: "student-files", consistency: "strong" });
+const isLabStaff = (me) => me.role === "owner" || me.role === "admin";
+const canOpenFolder = (me, studentId) => me.id === studentId || isLabStaff(me);
+// Formats a browser may show inline without risk; everything else downloads.
+const INLINE_TYPES = /^(image\/(png|jpeg|gif|webp)|application\/pdf|video\/(mp4|webm|quicktime)|audio\/(mpeg|mp4|wav|webm)|text\/plain)$/;
+
+async function folderOwner(labId, memberId) {
+  const [m] = await sql`
+    SELECT m.id, m.email, m.full_name, lm.role, lm.position, lm.active FROM lab_members lm JOIN members m ON m.id = lm.member_id
+    WHERE lm.lab_id = ${labId} AND lm.member_id = ${memberId}`;
+  return m;
+}
+
+route("GET", "/folders", async ({ me }) => {
+  if (!isLabStaff(me)) {
+    const [mine] = await sql`SELECT COUNT(*)::int AS files, COALESCE(SUM(size), 0)::float AS bytes, MAX(created_at) AS last_upload
+      FROM student_files WHERE lab_id = ${me.lab_id} AND student_id = ${me.id} AND complete`;
+    return json([{ id: me.id, email: me.email, full_name: me.full_name, role: me.role, position: me.position, active: true, ...mine }]);
+  }
+  const rows = await sql`
+    SELECT m.id, m.email, m.full_name, lm.role, lm.position, lm.active,
+      COUNT(f.id)::int AS files, COALESCE(SUM(f.size), 0)::float AS bytes, MAX(f.created_at) AS last_upload
+    FROM lab_members lm JOIN members m ON m.id = lm.member_id
+    LEFT JOIN student_files f ON f.lab_id = lm.lab_id AND f.student_id = m.id AND f.complete
+    WHERE lm.lab_id = ${me.lab_id} AND lm.role <> 'owner'
+    GROUP BY m.id, m.email, m.full_name, lm.role, lm.position, lm.active
+    ORDER BY lm.active DESC, m.full_name NULLS LAST, m.email`;
+  return json(rows);
+});
+
+route("GET", "/folders/:member", async ({ me, params }) => {
+  if (!canOpenFolder(me, params.member)) deny("Only this student, the PI and lab admins can open this folder");
+  const owner = await folderOwner(me.lab_id, params.member);
+  if (!owner) notFound();
+  const files = await sql`
+    SELECT f.id, f.subfolder, f.filename, f.content_type, f.size, f.notes, f.created_at, f.uploaded_by,
+           u.full_name AS uploaded_by_name, u.email AS uploaded_by_email
+    FROM student_files f LEFT JOIN members u ON u.id = f.uploaded_by
+    WHERE f.lab_id = ${me.lab_id} AND f.student_id = ${params.member} AND f.complete
+    ORDER BY f.subfolder NULLS FIRST, f.created_at DESC`;
+  return json({ owner, files, staff: isLabStaff(me) });
+});
+
+route("POST", "/folders/:member/files", async ({ me, params, body }) => {
+  if (!canOpenFolder(me, params.member)) deny("Only this student, the PI and lab admins can add files here");
+  const owner = await folderOwner(me.lab_id, params.member);
+  if (!owner) notFound();
+  const size = Number(body.size);
+  if (!size || size <= 0) return err("Empty file");
+  if (size > STUDENT_FILE_MAX) return err("That file is too large (max 300 MB). Split or compress it first.");
+  const full = await storageFull(me.lab_id, size);
+  if (full) return err(full, 413);
+  const type = String(body.content_type || "").slice(0, 120) || "application/octet-stream";
+  const sub = clean(String(body.subfolder || "").trim().slice(0, 80));
+  const [f] = await sql`
+    INSERT INTO student_files (lab_id, student_id, uploaded_by, subfolder, filename, content_type, size, chunk_size, chunks, notes)
+    VALUES (${me.lab_id}, ${params.member}, ${me.id}, ${sub}, ${String(body.filename || "file").slice(0, 200)}, ${type},
+            ${size}, ${MEDIA_CHUNK}, ${Math.ceil(size / MEDIA_CHUNK)}, ${clean(String(body.notes || "").slice(0, 4000))})
+    RETURNING id, chunk_size, chunks`;
+  return json(f, 201);
+});
+
+async function ownUpload(me, id) {
+  const [f] = await sql`SELECT * FROM student_files WHERE id = ${id} AND lab_id = ${me.lab_id}`;
+  if (!f) notFound();
+  if (f.uploaded_by !== me.id) deny();
+  if (f.complete) throw new HttpError(400, "Upload already finished");
+  return f;
+}
+route("PUT", "/student-files/:id/chunks/:n", async ({ me, params, req }) => {
+  const f = await ownUpload(me, params.id);
+  const n = Number(params.n);
+  if (!Number.isInteger(n) || n < 0 || n >= f.chunks) return err("Bad chunk number");
+  const buf = await req.arrayBuffer();
+  const expected = n === f.chunks - 1 ? Number(f.size) - n * f.chunk_size : f.chunk_size;
+  if (buf.byteLength !== expected) return err(`Chunk ${n} should be ${expected} bytes, got ${buf.byteLength}`);
+  await studentStore().set(`${f.id}/${n}`, buf);
+  return json({ ok: true });
+});
+route("POST", "/student-files/:id/complete", async ({ me, params }) => {
+  const f = await ownUpload(me, params.id);
+  const { blobs } = await studentStore().list({ prefix: `${f.id}/` });
+  if (blobs.length !== f.chunks) return err(`Upload incomplete (${blobs.length}/${f.chunks} parts)`);
+  await sql`UPDATE student_files SET complete = TRUE WHERE id = ${f.id}`;
+  const owner = await folderOwner(me.lab_id, f.student_id);
+  await log(me, "student_file_uploaded", "student_file", f.id,
+    `${f.filename}${f.student_id === me.id ? "" : ` (to ${owner?.full_name || owner?.email}'s folder)`}`);
+  return json({ id: f.id });
+});
+
+route("GET", "/student-files/:id", async ({ me: user, params, req, query }) => {
+  const [f] = await sql`SELECT * FROM student_files WHERE id = ${params.id}`;
+  if (!f || !f.complete) notFound();
+  const me = inLab(user, f.lab_id);
+  if (!me || !canOpenFolder(me, f.student_id)) deny();
+  const size = Number(f.size), cs = f.chunk_size;
+  let start = 0, end = size - 1, partial = false;
+  const match = /^bytes=(\d*)-(\d*)$/.exec((req.headers.get("range") || "").trim());
+  if (match) {
+    partial = true;
+    if (match[1] === "") start = Math.max(0, size - Number(match[2]));
+    else { start = Number(match[1]); if (match[2] !== "") end = Math.min(Number(match[2]), size - 1); }
+    if (start >= size || start > end) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+  }
+  const chunk = Math.floor(start / cs);
+  const chunkEnd = Math.min((chunk + 1) * cs, size) - 1;
+  if (end > chunkEnd) { end = chunkEnd; partial = true; }
+  const data = await studentStore().get(`${f.id}/${chunk}`, { type: "arrayBuffer" });
+  if (!data) notFound();
+  const out = data.slice(start - chunk * cs, end - chunk * cs + 1);
+  const inline = INLINE_TYPES.test(f.content_type) && query.get("download") !== "1";
+  const safeName = f.filename.replace(/[^\w.\- ]/g, "_");
+  const headers = {
+    "Content-Type": inline ? f.content_type : "application/octet-stream",
+    "Content-Length": String(out.byteLength),
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "private, max-age=3600",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self'; media-src 'self'",
+    "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(f.filename)}`,
+  };
+  if (partial) headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
+  return new Response(out, { status: partial ? 206 : 200, headers });
+}, { lab: false });
+
+route("PUT", "/student-files/:id", async ({ me, params, body }) => {
+  const [f] = await sql`SELECT * FROM student_files WHERE id = ${params.id} AND lab_id = ${me.lab_id} AND complete`;
+  if (!f) notFound();
+  if (!(isLabStaff(me) || f.uploaded_by === me.id)) deny();
+  await sql`UPDATE student_files SET
+      notes = ${"notes" in body ? clean(String(body.notes || "").slice(0, 4000)) : f.notes},
+      subfolder = ${"subfolder" in body ? clean(String(body.subfolder || "").trim().slice(0, 80)) : f.subfolder}
+    WHERE id = ${f.id}`;
+  return json({ ok: true });
+});
+
+// Students can remove their own upload for 24 hours (to fix a mistake); after that, only the PI or an admin can.
+route("DELETE", "/student-files/:id", async ({ me, params }) => {
+  const [f] = await sql`SELECT * FROM student_files WHERE id = ${params.id} AND lab_id = ${me.lab_id}`;
+  if (!f) notFound();
+  const fresh = Date.now() - new Date(f.created_at).getTime() < 24 * 3600 * 1000;
+  if (!(isLabStaff(me) || (f.uploaded_by === me.id && (fresh || !f.complete)))) {
+    deny("Files can be removed by the student within 24 hours of uploading; after that, ask the PI or a lab admin");
+  }
+  const store = studentStore();
+  await Promise.all(Array.from({ length: f.chunks }, (_, n) => store.delete(`${f.id}/${n}`).catch(() => {})));
+  await sql`DELETE FROM student_files WHERE id = ${f.id}`;
+  if (f.complete) await log(me, "student_file_deleted", "student_file", f.id, f.filename);
+  return json({ ok: true });
+});
+
+// ---------- messages ----------
+// Channels are open to everyone in the lab; direct messages only to their two participants
+// (the PI cannot read students' direct messages to each other).
+const MSG_MAX = 5000;
+async function ensureDefaultChannels(labId) {
+  await sql`INSERT INTO conversations (lab_id, kind, name, topic)
+            VALUES (${labId}, 'channel', 'general', 'Group chat for the whole lab')
+            ON CONFLICT DO NOTHING`;
+  await sql`INSERT INTO conversations (lab_id, kind, name, topic, staff_only_posting)
+            VALUES (${labId}, 'channel', 'announcements', 'Announcements from the PI and lab admins (also sent by email)', TRUE)
+            ON CONFLICT DO NOTHING`;
+}
+async function getConversation(me, id) {
+  const [c] = await sql`SELECT * FROM conversations WHERE id = ${id} AND lab_id = ${me.lab_id}`;
+  if (!c) notFound();
+  if (c.kind === "dm") {
+    const [p] = await sql`SELECT 1 FROM conversation_participants WHERE conversation_id = ${c.id} AND member_id = ${me.id}`;
+    if (!p) notFound();
+  }
+  return c;
+}
+// Conversations this person can see in the current lab, with unread counts and the latest message.
+async function myConversations(me) {
+  return sql`
+    SELECT c.id, c.kind, c.name, c.topic, c.staff_only_posting, c.archived,
+      (SELECT json_build_object('id', m.id, 'body', left(m.body, 140), 'created_at', m.created_at, 'author_id', m.author_id)
+         FROM messages m WHERE m.conversation_id = c.id AND NOT m.deleted ORDER BY m.id DESC LIMIT 1) AS last,
+      (SELECT COUNT(*)::int FROM messages m WHERE m.conversation_id = c.id AND NOT m.deleted
+         AND m.id > COALESCE(r.last_read_id, 0) AND m.author_id IS DISTINCT FROM ${me.id}) AS unread,
+      (SELECT json_build_object('id', o.id, 'full_name', o.full_name, 'email', o.email)
+         FROM conversation_participants op JOIN members o ON o.id = op.member_id
+         WHERE op.conversation_id = c.id AND op.member_id <> ${me.id} LIMIT 1) AS other
+    FROM conversations c
+    LEFT JOIN message_reads r ON r.conversation_id = c.id AND r.member_id = ${me.id}
+    WHERE c.lab_id = ${me.lab_id} AND (
+      (c.kind = 'channel' AND NOT c.archived) OR
+      (c.kind = 'dm' AND EXISTS (SELECT 1 FROM conversation_participants p WHERE p.conversation_id = c.id AND p.member_id = ${me.id})))`;
+}
+
+route("GET", "/conversations", async ({ me }) => {
+  await ensureDefaultChannels(me.lab_id);
+  const conversations = await myConversations(me);
+  const people = await sql`
+    SELECT m.id, m.full_name, m.email, lm.role, lm.position FROM lab_members lm JOIN members m ON m.id = lm.member_id
+    WHERE lm.lab_id = ${me.lab_id} AND lm.active AND m.id <> ${me.id} ORDER BY m.full_name NULLS LAST, m.email`;
+  const email = !!(Netlify.env.get("RESEND_API_KEY") && Netlify.env.get("EMAIL_FROM"));
+  return json({ conversations, people, staff: isLabStaff(me), email_configured: email });
+});
+
+route("GET", "/messages/unread", async ({ me }) => {
+  const [r] = await sql`
+    SELECT COALESCE(SUM((SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND NOT m.deleted
+        AND m.id > COALESCE(rd.last_read_id, 0) AND m.author_id IS DISTINCT FROM ${me.id})), 0)::int AS unread
+    FROM conversations c LEFT JOIN message_reads rd ON rd.conversation_id = c.id AND rd.member_id = ${me.id}
+    WHERE c.lab_id = ${me.lab_id} AND (
+      (c.kind = 'channel' AND NOT c.archived) OR
+      (c.kind = 'dm' AND EXISTS (SELECT 1 FROM conversation_participants p WHERE p.conversation_id = c.id AND p.member_id = ${me.id})))`;
+  return json(r);
+});
+
+route("POST", "/conversations", async ({ me, body }) => {
+  if (body.kind === "dm") {
+    const other = String(body.member_id || "");
+    if (!other || other === me.id) return err("Choose someone to message");
+    const [m] = await sql`SELECT 1 FROM lab_members WHERE lab_id = ${me.lab_id} AND member_id = ${other} AND active`;
+    if (!m) return err("That person isn't an active member of this lab");
+    const key = `${me.lab_id}:${[me.id, other].sort().join(":")}`;
+    let [c] = await sql`SELECT * FROM conversations WHERE dm_key = ${key}`;
+    if (!c) {
+      [c] = await sql`INSERT INTO conversations (lab_id, kind, dm_key, created_by) VALUES (${me.lab_id}, 'dm', ${key}, ${me.id})
+                      ON CONFLICT (dm_key) DO UPDATE SET dm_key = EXCLUDED.dm_key RETURNING *`;
+      await sql`INSERT INTO conversation_participants (conversation_id, member_id) VALUES (${c.id}, ${me.id}), (${c.id}, ${other})
+                ON CONFLICT DO NOTHING`;
+    }
+    return json(c, 201);
+  }
+  if (!isLabStaff(me)) deny("Only the PI and lab admins can create channels");
+  const name = String(body.name || "").toLowerCase().replace(/^#/, "").replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  if (!name) return err("Give the channel a name");
+  const [dup] = await sql`SELECT id FROM conversations WHERE lab_id = ${me.lab_id} AND kind = 'channel' AND lower(name) = ${name}`;
+  if (dup) return err(`#${name} already exists`);
+  const [c] = await sql`
+    INSERT INTO conversations (lab_id, kind, name, topic, staff_only_posting, created_by)
+    VALUES (${me.lab_id}, 'channel', ${name}, ${clean(String(body.topic || "").slice(0, 200))}, ${!!body.staff_only_posting}, ${me.id}) RETURNING *`;
+  await log(me, "channel_created", "conversation", c.id, `#${name}`);
+  return json(c, 201);
+});
+
+route("PUT", "/conversations/:id", async ({ me, params, body }) => {
+  const c = await getConversation(me, params.id);
+  if (c.kind !== "channel" || !isLabStaff(me)) deny();
+  if (["general", "announcements"].includes(c.name) && body.archived) return err(`#${c.name} can't be archived`);
+  await sql`UPDATE conversations SET
+      topic = ${"topic" in body ? clean(String(body.topic || "").slice(0, 200)) : c.topic},
+      archived = ${"archived" in body ? !!body.archived : c.archived}
+    WHERE id = ${c.id}`;
+  return json({ ok: true });
+});
+
+route("GET", "/conversations/:id/messages", async ({ me, params, query }) => {
+  const c = await getConversation(me, params.id);
+  const after = Number(query.get("after")) || 0;
+  const before = Number(query.get("before")) || null;
+  const rows = await sql`
+    SELECT m.id, m.body, m.author_id, m.is_announcement, m.emailed_count, m.edited_at, m.deleted, m.created_at,
+           a.full_name AS author_name, a.email AS author_email
+    FROM messages m LEFT JOIN members a ON a.id = m.author_id
+    WHERE m.conversation_id = ${c.id} AND m.id > ${after} AND (${before}::int IS NULL OR m.id < ${before})
+    ORDER BY m.id DESC LIMIT 100`;
+  for (const r of rows) if (r.deleted) r.body = "";
+  const can_post = !c.archived && (!c.staff_only_posting || isLabStaff(me));
+  return json({ conversation: c, messages: rows.reverse(), can_post, staff: isLabStaff(me) });
+});
+
+route("POST", "/conversations/:id/read", async ({ me, params, body }) => {
+  const c = await getConversation(me, params.id);
+  const last = Number(body.last_id) || 0;
+  await sql`INSERT INTO message_reads (conversation_id, member_id, last_read_id) VALUES (${c.id}, ${me.id}, ${last})
+            ON CONFLICT (conversation_id, member_id) DO UPDATE SET last_read_id = GREATEST(message_reads.last_read_id, EXCLUDED.last_read_id)`;
+  return json({ ok: true });
+});
+
+async function postMessage(me, c, text, announcement = false) {
+  const [m] = await sql`
+    INSERT INTO messages (conversation_id, author_id, body, is_announcement) VALUES (${c.id}, ${me.id}, ${text}, ${announcement})
+    RETURNING *`;
+  await sql`INSERT INTO message_reads (conversation_id, member_id, last_read_id) VALUES (${c.id}, ${me.id}, ${m.id})
+            ON CONFLICT (conversation_id, member_id) DO UPDATE SET last_read_id = GREATEST(message_reads.last_read_id, EXCLUDED.last_read_id)`;
+  return m;
+}
+route("POST", "/conversations/:id/messages", async ({ me, params, body }) => {
+  const c = await getConversation(me, params.id);
+  if (c.archived) return err("This channel is archived");
+  if (c.staff_only_posting && !isLabStaff(me)) deny(`Only the PI and lab admins can post in #${c.name}`);
+  const text = String(body.body || "").trim();
+  if (!text) return err("Write a message first");
+  if (text.length > MSG_MAX) return err(`Messages can be up to ${MSG_MAX} characters`);
+  return json(await postMessage(me, c, text), 201);
+});
+
+route("PUT", "/messages/:id", async ({ me, params, body }) => {
+  const [m] = await sql`SELECT m.*, c.lab_id FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ${params.id}`;
+  if (!m || m.lab_id !== me.lab_id || m.deleted) notFound();
+  if (m.author_id !== me.id) deny("You can only edit your own messages");
+  const text = String(body.body || "").trim();
+  if (!text || text.length > MSG_MAX) return err("Message can't be empty or longer than 5000 characters");
+  await sql`UPDATE messages SET body = ${text}, edited_at = NOW() WHERE id = ${m.id}`;
+  return json({ ok: true });
+});
+
+route("DELETE", "/messages/:id", async ({ me, params }) => {
+  const [m] = await sql`SELECT m.*, c.lab_id, c.kind FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ${params.id}`;
+  if (!m || m.lab_id !== me.lab_id) notFound();
+  if (m.kind === "dm") await getConversation(me, m.conversation_id);
+  if (!(m.author_id === me.id || (m.kind === "channel" && isLabStaff(me)))) deny();
+  await sql`UPDATE messages SET deleted = TRUE, body = '' WHERE id = ${m.id}`;
+  return json({ ok: true });
+});
+
+// Email through Resend (https://resend.com) when RESEND_API_KEY and EMAIL_FROM are set.
+async function sendEmail({ to, bcc, subject, text, replyTo }) {
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${Netlify.env.get("RESEND_API_KEY")}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from: Netlify.env.get("EMAIL_FROM"), to, bcc, subject, text, reply_to: replyTo }),
+  });
+  if (!res.ok) throw new Error(`Email service error (${res.status}): ${(await res.text()).slice(0, 200)}`);
+}
+
+// An announcement goes in #announcements and to everyone's inbox.
+route("POST", "/announcements", async ({ me, body, req }) => {
+  if (!isLabStaff(me)) deny("Only the PI and lab admins can send announcements");
+  const subject = String(body.subject || "").trim().slice(0, 150);
+  const text = String(body.body || "").trim();
+  if (!subject || !text) return err("Add a subject and a message");
+  if (text.length > MSG_MAX) return err(`Announcements can be up to ${MSG_MAX} characters`);
+  await ensureDefaultChannels(me.lab_id);
+  const [c] = await sql`SELECT * FROM conversations WHERE lab_id = ${me.lab_id} AND kind = 'channel' AND name = 'announcements'`;
+  const m = await postMessage(me, c, `**${subject}**\n\n${text}`, true);
+  const recipients = (await sql`
+    SELECT m.email FROM lab_members lm JOIN members m ON m.id = lm.member_id
+    WHERE lm.lab_id = ${me.lab_id} AND lm.active AND m.active AND m.id <> ${me.id}`).map((r) => r.email);
+  let emailed = 0, email_error = null;
+  if (body.email !== false && recipients.length && Netlify.env.get("RESEND_API_KEY") && Netlify.env.get("EMAIL_FROM")) {
+    const site = new URL(req.url).origin;
+    const footer = `\n\n— ${me.full_name || me.email}, ${me.lab.name}\nRead and reply in the lab app: ${site}/messages/${c.id}`;
+    try {
+      for (let i = 0; i < recipients.length; i += 45) {
+        await sendEmail({ to: me.email, bcc: recipients.slice(i, i + 45), subject: `[${me.lab.name}] ${subject}`, text: text + footer, replyTo: me.email });
+        emailed += recipients.slice(i, i + 45).length;
+      }
+    } catch (e) { email_error = e.message; console.error(e); }
+    await sql`UPDATE messages SET emailed_count = ${emailed} WHERE id = ${m.id}`;
+  }
+  await log(me, "announcement_sent", "message", m.id, subject);
+  return json({ message: m, conversation_id: c.id, recipients, emailed, email_error }, 201);
+});
 
 // ---------- entry point ----------
 export default async (req) => {

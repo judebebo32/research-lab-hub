@@ -85,3 +85,36 @@ export function RichText({ text, className = "" }) {
   });
   return <div className={`rich ${className}`} dangerouslySetInnerHTML={{ __html: html }} />;
 }
+
+// Upload any file (original quality) into a student's private folder, in 3 MB pieces.
+export async function uploadStudentFile(memberId, file, { subfolder, notes } = {}, onProgress) {
+  const f = await api.post(`/folders/${encodeURIComponent(memberId)}/files`, {
+    filename: file.name || "file", content_type: file.type || "application/octet-stream", size: file.size, subfolder, notes,
+  });
+  for (let n = 0; n < f.chunks; n++) {
+    const part = file.slice(n * f.chunk_size, Math.min((n + 1) * f.chunk_size, file.size));
+    let tries = 0;
+    for (;;) {
+      const res = await fetch(`/api/student-files/${f.id}/chunks/${n}`, {
+        method: "PUT", body: part, headers: { ...labHeaders(), "Content-Type": "application/octet-stream" }, credentials: "same-origin",
+      });
+      if (res.ok) break;
+      if (++tries >= 3) {
+        let msg = `Upload failed (${res.status})`;
+        try { msg = (await res.json()).error || msg; } catch { /* ignore */ }
+        api.del(`/student-files/${f.id}`).catch(() => {});
+        throw new Error(msg);
+      }
+    }
+    onProgress?.((n + 1) / f.chunks);
+  }
+  return api.post(`/student-files/${f.id}/complete`);
+}
+
+export const fmtBytes = (b) => {
+  const n = Number(b) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(0)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(2)} GB`;
+};

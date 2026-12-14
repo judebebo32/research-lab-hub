@@ -258,6 +258,59 @@ r = await call(P2, "GET", "/dashboard"); ok(r.s === 409, "suspended lab is close
 r = await call(PI, "GET", "/dashboard", undefined, LAB1); ok(r.s === 200, "other labs unaffected");
 r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" in l)), "platform view has no content counts");
 
+// --- student folders ---
+{
+  const L = LAB1, H = { "x-lab-id": String(LAB1) };
+  r = await call(ST3, "GET", "/folders", undefined, L); ok(r.j.length === 1 && r.j[0].id === "u-st3", "student sees only their own folder");
+  r = await call(PI, "GET", "/folders", undefined, L); ok(r.j.some((f) => f.id === "u-st") && r.j.some((f) => f.id === "u-st3") && !r.j.some((f) => f.id === "u-pi"), "PI sees every student's folder");
+  r = await call(ST3, "GET", "/folders/u-st", undefined, L); ok(r.s === 403, "student can't open another student's folder");
+  r = await call(ST, "POST", "/folders/u-st/files", { filename: "hplc.csv", content_type: "text/csv", size: 11, subfolder: "HPLC", notes: "Run 1" }, L);
+  ok(r.s === 201 && r.j.chunks === 1, "student starts an upload to own folder"); const fid = r.j.id;
+  let rr = await raw(ST3, "PUT", `/student-files/${fid}/chunks/0`, new TextEncoder().encode("a,b\n1,2\n3,4"), H); ok(rr.status === 403, "someone else can't write into the upload");
+  rr = await raw(ST, "PUT", `/student-files/${fid}/chunks/0`, new TextEncoder().encode("a,b\n1,2\n3,4"), H); ok(rr.status === 200, "upload chunk");
+  r = await call(ST, "POST", `/student-files/${fid}/complete`, {}, L); ok(r.s === 200, "upload complete");
+  r = await call(ST, "GET", "/folders/u-st", undefined, L); ok(r.j.files.length === 1 && r.j.files[0].subfolder === "HPLC" && r.j.files[0].notes === "Run 1", "file listed with subfolder and notes");
+  rr = await raw(ST, "GET", `/student-files/${fid}`, undefined, H); ok(rr.status === 200 && (await rr.text()) === "a,b\n1,2\n3,4" && rr.headers.get("content-disposition").startsWith("attachment"), "student downloads own file (csv as attachment)");
+  rr = await raw(CO, "GET", `/student-files/${fid}`, undefined, H); ok(rr.status === 200, "lab admin can open student files");
+  rr = await raw(ST3, "GET", `/student-files/${fid}`, undefined, H); ok(rr.status === 403, "other student can't download");
+  rr = await raw(P2, "GET", `/student-files/${fid}`); ok(rr.status === 403, "owner of another lab can't download");
+  r = await call(PI, "POST", "/folders/u-st/files", { filename: "feedback.txt", content_type: "text/plain", size: 4 }, L); ok(r.s === 201, "PI can add a file to a student's folder");
+  r = await call(ST, "PUT", `/student-files/${fid}`, { notes: "Run 1, column B" }, L); ok(r.s === 200, "student edits own notes");
+  r = await call(ST3, "DELETE", `/student-files/${fid}`, undefined, L); ok(r.s === 404 || r.s === 403, "other student can't delete");
+  await call(PI, "POST", `/platform/labs/${LAB1}/limits`, { storage_limit_mb: 1, ai_monthly_limit: 5 });
+  r = await call(ST, "POST", "/folders/u-st/files", { filename: "big.raw", content_type: "application/octet-stream", size: 2 * 1024 * 1024 }, L); ok(r.s === 413, "student files count toward lab storage");
+  await call(PI, "POST", `/platform/labs/${LAB1}/limits`, { storage_limit_mb: 2048, ai_monthly_limit: 5 });
+  r = await call(ST, "DELETE", `/student-files/${fid}`, undefined, L); ok(r.s === 200, "student removes own fresh upload");
+}
+// --- messages ---
+{
+  const L = LAB1;
+  r = await call(ST, "GET", "/conversations", undefined, L);
+  const gen = r.j.conversations.find((c) => c.name === "general"), ann = r.j.conversations.find((c) => c.name === "announcements");
+  ok(gen && ann && r.j.people.some((p) => p.id === "u-pi"), "default #general and #announcements exist");
+  r = await call(ST3, "POST", `/conversations/${gen.id}/messages`, { body: "Hi everyone" }, L); ok(r.s === 201, "student posts in #general");
+  r = await call(ST3, "POST", `/conversations/${ann.id}/messages`, { body: "hey" }, L); ok(r.s === 403, "students can't post in #announcements");
+  r = await call(PI, "GET", "/messages/unread", undefined, L); ok(r.j.unread === 1, "PI has 1 unread");
+  r = await call(PI, "GET", `/conversations/${gen.id}/messages`, undefined, L); ok(r.j.messages.at(-1).body === "Hi everyone", "PI reads #general");
+  await call(PI, "POST", `/conversations/${gen.id}/read`, { last_id: r.j.messages.at(-1).id }, L);
+  r = await call(PI, "GET", "/messages/unread", undefined, L); ok(r.j.unread === 0, "mark read clears unread");
+  r = await call(ST, "POST", "/conversations", { kind: "dm", member_id: "u-st3" }, L); ok(r.s === 201, "student opens DM with another student"); const dm = r.j.id;
+  r = await call(ST3, "POST", "/conversations", { kind: "dm", member_id: "u-st" }, L); ok(r.j.id === dm, "same DM reused from the other side");
+  await call(ST, "POST", `/conversations/${dm}/messages`, { body: "private note" }, L);
+  r = await call(PI, "GET", `/conversations/${dm}/messages`, undefined, L); ok(r.s === 404, "PI can't read students' DMs to each other");
+  r = await call(ST3, "GET", `/conversations/${dm}/messages`, undefined, L); ok(r.j.messages[0].body === "private note", "DM participant reads it");
+  r = await call(ST3, "POST", "/conversations", { name: "HPLC" }, L); ok(r.s === 403, "students can't create channels");
+  r = await call(PI, "POST", "/conversations", { name: "#HPLC Users", topic: "Instrument" }, L); ok(r.s === 201 && r.j.name === "hplc-users", "PI creates a channel");
+  r = await call(ST3, "POST", "/announcements", { subject: "x", body: "y" }, L); ok(r.s === 403, "students can't send announcements");
+  r = await call(PI, "POST", "/announcements", { subject: "Group meeting moved", body: "Thursday 3pm" }, L);
+  ok(r.s === 201 && r.j.recipients.includes("amy@uni.edu") && !r.j.recipients.includes("bob@uni.edu") && r.j.emailed === 0, "announcement posted; recipients exclude inactive members; no email service configured");
+  r = await call(ST3, "GET", "/messages/unread", undefined, L); ok(r.j.unread >= 1, "students get the announcement as unread");
+  const mid = (await call(ST3, "GET", `/conversations/${gen.id}/messages`, undefined, L)).j.messages.at(-1).id;
+  r = await call(ST, "PUT", `/messages/${mid}`, { body: "edited" }, L); ok(r.s === 403, "can't edit others' messages");
+  r = await call(CO, "DELETE", `/messages/${mid}`, undefined, L); ok(r.s === 200, "lab admin can remove a channel message");
+  r = await call(P2, "GET", `/conversations/${gen.id}/messages`); ok(r.s !== 200, "other lab can't read this lab's channel");
+}
+
 // --- deleting a lab and accounts ---
 await call(PI, "POST", `/platform/labs/${LAB2}/reactivate`, {});
 r = await call(ST3, "DELETE", "/lab", { confirm: "second-lab" }, LAB2); ok(r.s === 403, "only the owner can delete a lab");

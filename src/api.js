@@ -81,4 +81,8 @@ export const ACTION_LABELS = {
   drive_settings: "",
   ai_import_started: "ran AI import on",
   ai_protocol_started: "drafted a protocol with AI from",
+  student_file_uploaded: "uploaded lab file",
+  student_file_deleted: "deleted lab file",
+  channel_created: "created channel",
+  announcement_sent: "sent announcement",
 };

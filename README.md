@@ -24,6 +24,17 @@ Built by [Jude Okolie](https://judeokolie.com), a faculty member who runs a rese
 - **✨ AI protocol from notes (lab owners and admins only):** upload documents, photos of notebook pages or rough notes; Claude drafts a structured protocol and lists missing details. The draft opens in the editor and nothing is saved until you review it.
 - Duplicate, print and archive.
 
+**Private student folders**
+- Every lab member has a folder for lab results, raw data, spreadsheets, instrument exports, photos and notes (any file type, up to 300 MB each, kept in original quality).
+- Only the student, the lab owner and lab admins can open it; files can be grouped into sub-folders with notes.
+- Copied to the lab owner's Google Drive by the weekly backup, one folder per student.
+
+**Lab chat and announcements**
+- #general group chat and #announcements channel in every lab; owners and admins can add channels (e.g. per project or instrument).
+- Private direct messages between any two lab members (not visible to anyone else, including the PI).
+- Announcements are posted in #announcements and emailed to everyone, either through [Resend](https://resend.com) (set `RESEND_API_KEY` and `EMAIL_FROM`) or by opening the sender's own email app with everyone in BCC.
+- Unread badges in the sidebar and on the installed phone app's icon.
+
 **Lab inventory**
 - Flexible categories for wet, dry and mixed labs (reagents, biologicals, consumables, equipment, parts, licenses…).
 - One-tap *Use* / *Restock* logging with reasons, so every change is traceable.
@@ -92,6 +103,7 @@ Other professors simply create an account and request a lab; you approve them un
 Optional:
 - **Google Drive backup (per lab):** *Lab settings → Google Drive backup → Show setup steps* walks each PI through a 10-minute Google Cloud setup.
 - **AI import:** works automatically on credit-based Netlify plans via AI Gateway.
+- **Announcement emails:** set `RESEND_API_KEY` and `EMAIL_FROM` (an address on a domain verified in Resend) to send announcements from the server. Without them, announcements open the sender's own email app with everyone in BCC.
 
 ### Check with your institution
 

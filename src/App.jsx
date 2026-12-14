@@ -18,6 +18,8 @@ import Platform from "./pages/Platform.jsx";
 import Welcome from "./pages/Welcome.jsx";
 import Privacy from "./pages/Privacy.jsx";
 import Landing from "./pages/Landing.jsx";
+import StudentFiles from "./pages/StudentFiles.jsx";
+import Messages from "./pages/Messages.jsx";
 import { InstallButton } from "./install.jsx";
 
 const MeContext = createContext(null);
@@ -73,6 +75,24 @@ export default function App() {
 
   useEffect(() => setMenuOpen(false), [location.pathname]);
 
+  // Unread message count for the sidebar badge (and the app icon on phones that support it).
+  const [unread, setUnread] = useState(0);
+  const labId = me?.lab_id;
+  const refreshUnread = useCallback(async () => {
+    if (!labId || document.visibilityState !== "visible") return;
+    try {
+      const r = await api.get("/messages/unread");
+      setUnread(r.unread);
+      if ("setAppBadge" in navigator) (r.unread ? navigator.setAppBadge(r.unread) : navigator.clearAppBadge()).catch(() => {});
+    } catch { /* ignore */ }
+  }, [labId]);
+  useEffect(() => {
+    refreshUnread();
+    const t = setInterval(refreshUnread, 30000);
+    document.addEventListener("visibilitychange", refreshUnread);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", refreshUnread); };
+  }, [refreshUnread, location.pathname]);
+
   const switchLab = (id) => { setLabId(id); window.location.assign("/"); };
 
   if (location.pathname === "/privacy" && !me) return <Privacy standalone />;
@@ -105,6 +125,8 @@ export default function App() {
   const roleLabel = me.role === "owner" ? "PI / Owner" : me.role === "admin" ? "Admin" : me.role === "student" ? "Student" : "";
   const nav = inLab ? [
     ["/", "Dashboard"],
+    ["/messages", "Messages", unread],
+    ["/files", me.role === "student" ? "My lab files" : "Student folders"],
     ["/protocols", "Protocols"],
     ["/inventory", "Inventory"],
     ["/activity", has("view_activity") ? "Lab activity" : "My activity"],
@@ -134,8 +156,8 @@ export default function App() {
           </NavLink>
         </header>
         <nav className={`sidebar ${menuOpen ? "open" : ""}`}>
-          {nav.map(([to, label]) => (
-            <NavLink key={to} to={to} end={to === "/"}>{label}</NavLink>
+          {nav.map(([to, label, badge]) => (
+            <NavLink key={to} to={to} end={to === "/"}>{label}{badge > 0 && <span className="nav-badge">{badge > 99 ? "99+" : badge}</span>}</NavLink>
           ))}
           <div className="spacer" />
           <InstallButton className="ghost install-link" />
@@ -144,11 +166,15 @@ export default function App() {
           <button className="ghost logout" onClick={() => logout()}>Log out</button>
           <div className="platform-foot">{PLATFORM_NAME} · <NavLink to="/privacy">Privacy & security</NavLink> · <a href="https://github.com/judebebo32/research-lab-hub/blob/main/CODE_OF_CONDUCT.md" target="_blank" rel="noreferrer">Code of Conduct</a> · <a href="https://github.com/judebebo32/research-lab-hub" target="_blank" rel="noreferrer">Open source</a></div>
         </nav>
-        <main className="content">
+        <main className={`content ${location.pathname.startsWith("/messages") ? "content-full" : ""}`}>
           <Routes>
             {inLab ? (
               <>
                 <Route path="/" element={<Dashboard />} />
+                <Route path="/messages" element={<Messages onRead={refreshUnread} />} />
+                <Route path="/messages/:id" element={<Messages onRead={refreshUnread} />} />
+                <Route path="/files" element={<StudentFiles />} />
+                <Route path="/files/:member" element={<StudentFiles />} />
                 <Route path="/protocols" element={<Protocols />} />
                 <Route path="/protocols/new" element={<ProtocolEditor />} />
                 <Route path="/protocols/:id" element={<ProtocolView />} />

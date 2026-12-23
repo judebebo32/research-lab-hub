@@ -20,6 +20,8 @@ import Privacy from "./pages/Privacy.jsx";
 import Landing from "./pages/Landing.jsx";
 import StudentFiles from "./pages/StudentFiles.jsx";
 import Messages from "./pages/Messages.jsx";
+import Scheduling from "./pages/Scheduling.jsx";
+import MeetPublic from "./pages/MeetPublic.jsx";
 import { InstallButton } from "./install.jsx";
 
 const MeContext = createContext(null);
@@ -95,6 +97,15 @@ export default function App() {
 
   const switchLab = (id) => { setLabId(id); window.location.assign("/"); };
 
+  // Availability pages for invitees: no login, even if someone happens to be signed in on this browser.
+  if (location.pathname.startsWith("/meet/")) {
+    return (
+      <Routes>
+        <Route path="/meet/join/:joinToken" element={<MeetPublic />} />
+        <Route path="/meet/:token" element={<MeetPublic />} />
+      </Routes>
+    );
+  }
   if (location.pathname === "/privacy" && !me) return <Privacy standalone />;
   if (authUser === undefined) return <div className="splash">Loading…</div>;
   if (recovering) return <Login recovering onDone={() => setRecovering(false)} />;
@@ -128,6 +139,7 @@ export default function App() {
     ["/messages", "Messages", unread],
     ["/files", me.role === "student" ? "My lab files" : "Student folders"],
     ["/protocols", "Protocols"],
+    ...(me.role === "owner" || me.role === "admin" ? [["/scheduling", "Scheduling"]] : []),
     ["/inventory", "Inventory"],
     ["/activity", has("view_activity") ? "Lab activity" : "My activity"],
     ...(seesMembers ? [["/members", "Members"]] : []),
@@ -175,6 +187,8 @@ export default function App() {
                 <Route path="/messages/:id" element={<Messages onRead={refreshUnread} />} />
                 <Route path="/files" element={<StudentFiles />} />
                 <Route path="/files/:member" element={<StudentFiles />} />
+                {(me.role === "owner" || me.role === "admin") && <Route path="/scheduling" element={<Scheduling />} />}
+                {(me.role === "owner" || me.role === "admin") && <Route path="/scheduling/:id" element={<Scheduling />} />}
                 <Route path="/protocols" element={<Protocols />} />
                 <Route path="/protocols/new" element={<ProtocolEditor />} />
                 <Route path="/protocols/:id" element={<ProtocolView />} />

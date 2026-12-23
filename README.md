@@ -35,6 +35,12 @@ Built by [Jude Okolie](https://judeokolie.com), a faculty member who runs a rese
 - Announcements are posted in #announcements and emailed to everyone, either through [Resend](https://resend.com) (set `RESEND_API_KEY` and `EMAIL_FROM`) or by opening the sender's own email app with everyone in BCC.
 - Unread badges in the sidebar and on the installed phone app's icon.
 
+**Meeting scheduling**
+- The lab owner or an admin offers time options (click or drag on a week grid), adds lab members and outside guests, and sends each person a personal link.
+- Guests mark when they're free (yes / if needed) in their own time zone, with no account or login. An optional shareable link lets anyone add themselves.
+- The organizer sees the best times, picks one, pastes the Zoom (or any) meeting link, and sends the invite.
+- With Gmail & Google Calendar connected (optional, per organizer, using the lab's Google app plus the Gmail and Calendar APIs), invitations and reminders go out from the organizer's Gmail and the booked meeting arrives as a Google Calendar invite. Without it, the app prepares each email and a calendar (.ics) file.
+
 **Lab inventory**
 - Flexible categories for wet, dry and mixed labs (reagents, biologicals, consumables, equipment, parts, licenses…).
 - One-tap *Use* / *Restock* logging with reasons, so every change is traceable.

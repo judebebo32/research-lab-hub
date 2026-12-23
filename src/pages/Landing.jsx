@@ -17,6 +17,7 @@ const FEATURES = [
   ["📈", "Automatic activity tracking", "Every protocol, review and inventory change is logged, so PIs can see each member's progress at a glance."],
   ["🎓", "Private tenure & promotion record", "Faculty log publications, grants, teaching, mentoring and service. An AI assistant turns a CV into structured entries, and a dossier view is ready to print."],
   ["📁", "Private student folders", "Every student gets a folder for lab results, raw data and notes that only they, the PI and lab admins can open. Copied to the PI's Google Drive every week."],
+  ["📅", "Meeting scheduling", "Offer times, send each guest a personal link from your Gmail, see when everyone is free, then book it with your Zoom link as a Google Calendar invite. Guests never need an account."],
   ["💬", "Lab chat and announcements", "A group chat for the whole lab, project channels, private direct messages, and announcements that also go out by email."],
   ["🏛️", "Many labs, one platform", "Professors request a lab space and invite their own students. Labs are isolated from each other, and co-advised students can switch between labs."],
   ["🔒", "Privacy & backups", "Server-side access checks, private files, full data export, automatic Google Drive backup, and one-click lab or account deletion."],

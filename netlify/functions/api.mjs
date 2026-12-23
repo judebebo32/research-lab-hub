@@ -928,6 +928,7 @@ route("POST", "/drive/connect", async ({ me, req }) => {
   return json({ url: url.href });
 });
 route("GET", "/drive/callback", async ({ me: user, req, query }) => {
+  if (String(query.get("state") || "").endsWith(".mail")) return mailCallback(user, req, query);
   const back = (q) => Response.redirect(new URL(`/lab-settings?${q}`, req.url).href, 302);
   try {
     const labId = Number(String(query.get("state") || "").split(".")[0]);
@@ -1500,6 +1501,555 @@ route("POST", "/announcements", async ({ me, body, req }) => {
   await log(me, "announcement_sent", "message", m.id, subject);
   return json({ message: m, conversation_id: c.id, recipients, emailed, email_error }, 201);
 });
+
+
+// ---------- meeting scheduling ----------
+// The organizer (lab owner or admin) offers time options; invitees mark when they're free through a
+// personal link without logging in; the organizer books a time and sends a calendar invite with the
+// meeting link. Emails and invites go out from the organizer's own Gmail / Google Calendar when connected.
+const MAIL_SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/calendar.events"].join(" ");
+const mkey = (labId, memberId) => `gmail:${labId}:${memberId}`;
+const newToken = () => crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 8);
+const EMAIL_RE = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
+const MAX_SLOTS = 400, MAX_INVITEES = 300;
+const requireScheduler = (me) => { if (!isLabStaff(me)) deny("Only the PI and lab admins can schedule meetings"); };
+const validZone = (tz) => { try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return true; } catch { return false; } };
+
+async function mailAccount(me) {
+  const lab = (await getSetting(gkey(me.lab_id))) || {};
+  const m = (await getSetting(mkey(me.lab_id, me.id))) || {};
+  return { client_id: lab.client_id, client_secret: lab.client_secret, has_client: !!(lab.client_id && lab.client_secret),
+    refresh_token: lab.client_id && m.client_id === lab.client_id ? m.refresh_token : null, email: m.email || null, raw: m };
+}
+async function mailToken(me) {
+  const a = await mailAccount(me);
+  if (!a.refresh_token) return null;
+  try { return await googleAccessToken(a); }
+  catch { throw new HttpError(400, "Your Google connection expired or was removed. Reconnect Gmail & Calendar in Scheduling."); }
+}
+
+route("GET", "/scheduling/google", async ({ me, req }) => {
+  requireScheduler(me);
+  const a = await mailAccount(me);
+  return json({ has_client: a.has_client, connected: !!a.refresh_token, email: a.email, owner: me.role === "owner", redirect_uri: driveRedirect(req) });
+});
+route("POST", "/scheduling/google/connect", async ({ me, req }) => {
+  requireScheduler(me);
+  const a = await mailAccount(me);
+  if (!a.has_client) return err("The lab owner needs to set up the Google app first (Lab settings → Google Drive backup, steps 1–7)");
+  const state = `${me.lab_id}.${crypto.randomUUID()}.mail`;
+  await setSetting(mkey(me.lab_id, me.id), { ...a.raw, oauth_state: state, oauth_state_at: Date.now() });
+  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  url.search = new URLSearchParams({
+    client_id: a.client_id, redirect_uri: driveRedirect(req), response_type: "code", scope: MAIL_SCOPES,
+    access_type: "offline", prompt: "consent", state,
+  }).toString();
+  return json({ url: url.href });
+});
+async function mailCallback(user, req, query) {
+  const back = (q) => Response.redirect(new URL(`/scheduling?${q}`, req.url).href, 302);
+  try {
+    const me = inLab(user, Number(String(query.get("state")).split(".")[0]));
+    if (!me || !isLabStaff(me)) return back("google_error=expired");
+    if (query.get("error")) return back(`google_error=${encodeURIComponent(query.get("error"))}`);
+    const a = await mailAccount(me);
+    if (!a.raw.oauth_state || query.get("state") !== a.raw.oauth_state || Date.now() - a.raw.oauth_state_at > 15 * 60 * 1000) return back("google_error=expired");
+    const tokens = await exchangeCode(a, query.get("code"), driveRedirect(req));
+    if (!tokens.refresh_token) return back("google_error=no_refresh_token");
+    const granted = String(tokens.scope || MAIL_SCOPES);
+    if (!granted.includes("gmail.send") || !granted.includes("calendar.events")) return back("google_error=missing_permissions");
+    let email = null;
+    try {
+      const r = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${tokens.access_token}` } });
+      email = (await r.json()).email || null;
+    } catch { /* ignore */ }
+    await setSetting(mkey(me.lab_id, me.id), { client_id: a.client_id, refresh_token: tokens.refresh_token, email });
+    await log(me, "google_mail_connected", null, null, `Gmail & Google Calendar connected (${email || "account"})`);
+    return back("google=connected");
+  } catch (e) {
+    console.error(e);
+    return back(`google_error=${encodeURIComponent(e.message || "failed")}`);
+  }
+}
+route("POST", "/scheduling/google/disconnect", async ({ me }) => {
+  requireScheduler(me);
+  const a = await mailAccount(me);
+  if (a.raw.refresh_token) {
+    try { await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(a.raw.refresh_token)}`, { method: "POST" }); } catch { /* ignore */ }
+  }
+  await setSetting(mkey(me.lab_id, me.id), {});
+  await log(me, "google_mail_disconnected", null, null, "Gmail & Google Calendar disconnected");
+  return json({ ok: true });
+});
+
+// --- email through the organizer's Gmail ---
+const b64url = (str) => Buffer.from(str, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const encHeader = (v) => (/^[\x20-\x7e]*$/.test(v) ? v : `=?UTF-8?B?${Buffer.from(v, "utf8").toString("base64")}?=`);
+const escHtml = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const cleanHeader = (v) => String(v || "").replace(/[\r\n]+/g, " ").trim();
+async function gmailSend(token, { to, toName, subject, text, html, replyTo }) {
+  const boundary = "b" + crypto.randomUUID().replace(/-/g, "");
+  const lines = [
+    `To: ${toName ? `${encHeader(`"${cleanHeader(toName).replace(/"/g, "")}"`)} ` : ""}<${cleanHeader(to)}>`,
+    replyTo ? `Reply-To: ${cleanHeader(replyTo)}` : null,
+    `Subject: ${encHeader(cleanHeader(subject))}`,
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    "",
+    `--${boundary}`, "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "",
+    Buffer.from(text, "utf8").toString("base64"),
+    `--${boundary}`, "Content-Type: text/html; charset=UTF-8", "Content-Transfer-Encoding: base64", "",
+    Buffer.from(html, "utf8").toString("base64"),
+    `--${boundary}--`, "",
+  ].filter((l) => l !== null);
+  // No From header: Gmail sends from the connected account under its usual name.
+  const raw = lines.join("\r\n");
+  const res = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ raw: b64url(raw) }),
+  });
+  if (!res.ok) {
+    const t = await res.text();
+    if (res.status === 403 && /has not been used|disabled/i.test(t)) throw new HttpError(400, "Turn on the Gmail API in your Google Cloud project (see the setup steps in Scheduling), then try again.");
+    throw new HttpError(502, `Gmail didn't send the message (${res.status}). ${t.slice(0, 160)}`);
+  }
+  return res.json();
+}
+
+function emailHtml({ heading, intro, buttonText, buttonUrl, after, lab }) {
+  const p = (t) => `<p style="margin:0 0 14px;line-height:1.5">${escHtml(t).replace(/\n/g, "<br>")}</p>`;
+  return `<!doctype html><html><body style="margin:0;background:#f5f4ef;font-family:Arial,Helvetica,sans-serif;color:#1d2b26">
+<div style="max-width:560px;margin:0 auto;padding:24px 16px"><div style="background:#fff;border:1px solid #e3e1d9;border-radius:12px;padding:24px">
+<h2 style="margin:0 0 14px;font-size:20px">${escHtml(heading)}</h2>${intro.map(p).join("")}
+${buttonUrl ? `<p style="margin:22px 0"><a href="${escHtml(buttonUrl)}" style="background:#1f6f54;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:bold;display:inline-block">${escHtml(buttonText)}</a></p>
+<p style="margin:0 0 14px;font-size:12px;color:#6b756f">Or copy this link: ${escHtml(buttonUrl)}</p>` : ""}${(after || []).map(p).join("")}
+</div><p style="font-size:12px;color:#8a918c;text-align:center;margin-top:14px">${escHtml(lab)} · sent with Research Lab Hub. No account or login is needed.</p></div></body></html>`;
+}
+
+// --- dates ---
+const fmtWhen = (d, tz) => new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "long", month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(d));
+const fmtDay = (d, tz) => new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric" }).format(new Date(d));
+const icsDate = (d) => new Date(d).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+const icsText = (v) => String(v || "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/[,;]/g, (c) => "\\" + c);
+function icsFor(poll, organizer, method = "PUBLISH") {
+  const fold = (line) => line.match(/.{1,73}/g).join("\r\n ");
+  const desc = [poll.description, poll.meeting_link && `Join: ${poll.meeting_link}`, poll.meeting_details].filter(Boolean).join("\n\n");
+  return ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Research Lab Hub//Scheduling//EN", `METHOD:${method}`, "BEGIN:VEVENT",
+    `UID:meeting-${poll.id}@research-lab-hub`, `DTSTAMP:${icsDate(new Date())}`, `DTSTART:${icsDate(poll.final_start)}`, `DTEND:${icsDate(poll.final_end)}`,
+    `SUMMARY:${icsText(poll.title)}`, desc && `DESCRIPTION:${icsText(desc)}`, poll.meeting_link && `LOCATION:${icsText(poll.meeting_link)}`,
+    poll.meeting_link && `URL:${icsText(poll.meeting_link)}`,
+    organizer?.email && `ORGANIZER;CN=${icsText(organizer.full_name || organizer.email)}:mailto:${organizer.email}`,
+    `STATUS:${poll.status === "cancelled" ? "CANCELLED" : "CONFIRMED"}`, "END:VEVENT", "END:VCALENDAR", ""]
+    .filter(Boolean).map(fold).join("\r\n");
+}
+
+// --- polls (organizer side) ---
+async function getPoll(me, id) {
+  const [p] = await sql`SELECT * FROM meeting_polls WHERE id = ${id} AND lab_id = ${me.lab_id}`;
+  if (!p) notFound();
+  return p;
+}
+const canManagePoll = (me, p) => p.organizer_id === me.id || me.role === "owner";
+async function cleanInvitees(list) {
+  const out = [], seen = new Set();
+  for (const raw of Array.isArray(list) ? list : []) {
+    const email = String(raw?.email || "").trim().toLowerCase();
+    if (!EMAIL_RE.test(email) || seen.has(email)) continue;
+    seen.add(email);
+    out.push({ email, name: clean(String(raw?.name || "").trim().slice(0, 120)) });
+  }
+  return out;
+}
+function cleanSlots(list) {
+  const out = new Set();
+  for (const v of Array.isArray(list) ? list : []) {
+    const d = new Date(v);
+    if (!isNaN(d) && d.getTime() > Date.now() - 24 * 3600e3 && d.getTime() < Date.now() + 400 * 24 * 3600e3) out.add(d.toISOString());
+  }
+  return [...out].sort();
+}
+async function addInvitees(pollId, labId, list) {
+  for (const inv of list) {
+    const [mem] = await sql`SELECT m.id FROM members m JOIN lab_members lm ON lm.member_id = m.id AND lm.lab_id = ${labId} WHERE lower(m.email) = ${inv.email}`;
+    await sql`INSERT INTO poll_invitees (poll_id, name, email, token, member_id) VALUES (${pollId}, ${inv.name}, ${inv.email}, ${newToken()}, ${mem?.id || null})
+              ON CONFLICT (poll_id, email) DO NOTHING`;
+  }
+}
+
+route("GET", "/polls", async ({ me }) => {
+  requireScheduler(me);
+  const rows = await sql`
+    SELECT p.id, p.title, p.status, p.duration_min, p.timezone, p.final_start, p.deadline, p.created_at, p.organizer_id,
+      o.full_name AS organizer_name, o.email AS organizer_email,
+      (SELECT COUNT(*)::int FROM poll_invitees i WHERE i.poll_id = p.id) AS invited,
+      (SELECT COUNT(*)::int FROM poll_invitees i WHERE i.poll_id = p.id AND i.responded_at IS NOT NULL) AS responded,
+      (SELECT MIN(starts_at) FROM poll_slots s WHERE s.poll_id = p.id) AS first_slot,
+      (SELECT MAX(starts_at) FROM poll_slots s WHERE s.poll_id = p.id) AS last_slot
+    FROM meeting_polls p LEFT JOIN members o ON o.id = p.organizer_id
+    WHERE p.lab_id = ${me.lab_id}
+    ORDER BY (p.status = 'open') DESC, COALESCE(p.final_start, p.created_at) DESC`;
+  return json(rows);
+});
+
+route("POST", "/polls", async ({ me, body }) => {
+  requireScheduler(me);
+  const title = String(body.title || "").trim().slice(0, 150);
+  const duration = Math.round(Number(body.duration_min));
+  const tz = String(body.timezone || "");
+  const slots = cleanSlots(body.slots);
+  const invitees = await cleanInvitees(body.invitees);
+  if (!title) return err("Give the meeting a title");
+  if (!(duration >= 5 && duration <= 480)) return err("Meeting length must be between 5 minutes and 8 hours");
+  if (!validZone(tz)) return err("Unknown time zone");
+  if (!slots.length) return err("Add at least one time option");
+  if (slots.length > MAX_SLOTS) return err(`Up to ${MAX_SLOTS} time options per meeting`);
+  if (invitees.length > MAX_INVITEES) return err(`Up to ${MAX_INVITEES} people per meeting`);
+  const deadline = body.deadline ? new Date(body.deadline) : null;
+  const [p] = await sql`
+    INSERT INTO meeting_polls (lab_id, organizer_id, title, description, duration_min, timezone, public_token, allow_public, deadline)
+    VALUES (${me.lab_id}, ${me.id}, ${title}, ${clean(String(body.description || "").slice(0, 4000))}, ${duration}, ${tz}, ${newToken()},
+            ${body.allow_public !== false}, ${deadline && !isNaN(deadline) ? deadline.toISOString() : null})
+    RETURNING *`;
+  for (const t of slots) await sql`INSERT INTO poll_slots (poll_id, starts_at) VALUES (${p.id}, ${t}) ON CONFLICT DO NOTHING`;
+  await addInvitees(p.id, me.lab_id, invitees);
+  await log(me, "meeting_poll_created", "meeting_poll", p.id, title);
+  return json(p, 201);
+});
+
+route("GET", "/polls/:id", async ({ me, params, req }) => {
+  requireScheduler(me);
+  const p = await getPoll(me, params.id);
+  const origin = new URL(req.url).origin;
+  const slots = await sql`
+    SELECT s.id, s.starts_at,
+      COALESCE(json_agg(json_build_object('invitee_id', a.invitee_id, 'answer', a.answer)) FILTER (WHERE a.invitee_id IS NOT NULL), '[]') AS answers
+    FROM poll_slots s LEFT JOIN poll_answers a ON a.slot_id = s.id
+    WHERE s.poll_id = ${p.id} GROUP BY s.id ORDER BY s.starts_at`;
+  const invitees = await sql`
+    SELECT id, name, email, token, member_id, self_added, timezone, comment, invited_at, reminded_at, responded_at, include_in_invite
+    FROM poll_invitees WHERE poll_id = ${p.id} ORDER BY created_at, id`;
+  for (const i of invitees) { i.link = `${origin}/meet/${i.token}`; delete i.token; }
+  const [org] = await sql`SELECT full_name, email FROM members WHERE id = ${p.organizer_id}`;
+  const a = await mailAccount(me);
+  return json({ poll: { ...p, public_link: `${origin}/meet/join/${p.public_token}`, public_token: undefined }, slots, invitees,
+    organizer: org || null, can_manage: canManagePoll(me, p), google: { has_client: a.has_client, connected: !!a.refresh_token, email: a.email } });
+});
+
+route("PUT", "/polls/:id", async ({ me, params, body }) => {
+  requireScheduler(me);
+  const p = await getPoll(me, params.id);
+  if (!canManagePoll(me, p)) deny("Only the organizer or the lab owner can change this meeting");
+  const title = "title" in body ? String(body.title || "").trim().slice(0, 150) : p.title;
+  if (!title) return err("Give the meeting a title");
+  let duration = p.duration_min;
+  if ("duration_min" in body) {
+    duration = Math.round(Number(body.duration_min));
+    if (!(duration >= 5 && duration <= 480)) return err("Meeting length must be between 5 minutes and 8 hours");
+  }
+  const deadline = "deadline" in body ? (body.deadline ? new Date(body.deadline) : null) : p.deadline;
+  await sql`UPDATE meeting_polls SET title = ${title},
+      description = ${"description" in body ? clean(String(body.description || "").slice(0, 4000)) : p.description},
+      duration_min = ${duration}, allow_public = ${"allow_public" in body ? !!body.allow_public : p.allow_public},
+      deadline = ${deadline && !isNaN(new Date(deadline)) ? new Date(deadline).toISOString() : null}, updated_at = NOW()
+    WHERE id = ${p.id}`;
+  if (Array.isArray(body.slots)) {
+    const want = cleanSlots(body.slots);
+    if (!want.length) return err("Keep at least one time option");
+    if (want.length > MAX_SLOTS) return err(`Up to ${MAX_SLOTS} time options per meeting`);
+    const have = await sql`SELECT id, starts_at FROM poll_slots WHERE poll_id = ${p.id}`;
+    const keep = new Set(want);
+    for (const h of have) if (!keep.has(new Date(h.starts_at).toISOString())) await sql`DELETE FROM poll_slots WHERE id = ${h.id}`;
+    for (const t of want) await sql`INSERT INTO poll_slots (poll_id, starts_at) VALUES (${p.id}, ${t}) ON CONFLICT DO NOTHING`;
+  }
+  return json({ ok: true });
+});
+
+route("DELETE", "/polls/:id", async ({ me, params }) => {
+  requireScheduler(me);
+  const p = await getPoll(me, params.id);
+  if (!canManagePoll(me, p)) deny("Only the organizer or the lab owner can delete this meeting");
+  await sql`DELETE FROM meeting_polls WHERE id = ${p.id}`;
+  await log(me, "meeting_poll_deleted", "meeting_poll", p.id, p.title);
+  return json({ ok: true });
+});
+
+route("POST", "/polls/:id/invitees", async ({ me, params, body }) => {
+  requireScheduler(me);
+  const p = await getPoll(me, params.id);
+  const list = await cleanInvitees(body.invitees);
+  if (!list.length) return err("Add at least one valid email address");
+  const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM poll_invitees WHERE poll_id = ${p.id}`;
+  if (n + list.length > MAX_INVITEES) return err(`Up to ${MAX_INVITEES} people per meeting`);
+  await addInvitees(p.id, me.lab_id, list);
+  return json({ ok: true });
+});
+route("PUT", "/poll-invitees/:id", async ({ me, params, body }) => {
+  requireScheduler(me);
+  const [i] = await sql`SELECT i.* FROM poll_invitees i JOIN meeting_polls p ON p.id = i.poll_id WHERE i.id = ${params.id} AND p.lab_id = ${me.lab_id}`;
+  if (!i) notFound();
+  await sql`UPDATE poll_invitees SET include_in_invite = ${"include_in_invite" in body ? !!body.include_in_invite : i.include_in_invite},
+    name = ${"name" in body ? clean(String(body.name || "").trim().slice(0, 120)) : i.name} WHERE id = ${i.id}`;
+  return json({ ok: true });
+});
+route("DELETE", "/poll-invitees/:id", async ({ me, params }) => {
+  requireScheduler(me);
+  const [i] = await sql`SELECT i.id FROM poll_invitees i JOIN meeting_polls p ON p.id = i.poll_id WHERE i.id = ${params.id} AND p.lab_id = ${me.lab_id}`;
+  if (!i) notFound();
+  await sql`DELETE FROM poll_invitees WHERE id = ${i.id}`;
+  return json({ ok: true });
+});
+
+// Email each person their personal link: the first invitation, or a reminder to those who haven't answered.
+route("POST", "/polls/:id/send", async ({ me, params, body, req }) => {
+  requireScheduler(me);
+  const p = await getPoll(me, params.id);
+  if (p.status !== "open") return err("This meeting is no longer collecting availability");
+  const kind = body.kind === "reminder" ? "reminder" : "invite";
+  const ids = Array.isArray(body.invitee_ids) ? body.invitee_ids.map(Number) : null;
+  let list = await sql`SELECT * FROM poll_invitees WHERE poll_id = ${p.id} ORDER BY id`;
+  if (ids) list = list.filter((i) => ids.includes(i.id));
+  else if (kind === "invite") list = list.filter((i) => !i.invited_at);
+  else list = list.filter((i) => !i.responded_at);
+  if (!list.length) return err(kind === "invite" ? "Everyone has already been sent an invitation" : "Everyone has already answered");
+  const origin = new URL(req.url).origin;
+  const token = await mailToken(me);
+  const note = String(body.message || "").trim().slice(0, 2000);
+  const [org] = await sql`SELECT full_name, email FROM members WHERE id = ${me.id}`;
+  const fromName = org.full_name || org.email;
+  const [first] = await sql`SELECT MIN(starts_at) AS a, MAX(starts_at) AS b FROM poll_slots WHERE poll_id = ${p.id}`;
+  const range = first.a ? (fmtDay(first.a, p.timezone) === fmtDay(first.b, p.timezone) ? fmtDay(first.a, p.timezone) : `${fmtDay(first.a, p.timezone)} – ${fmtDay(first.b, p.timezone)}`) : "";
+  const results = [];
+  for (const i of list) {
+    const link = `${origin}/meet/${i.token}`;
+    const subject = kind === "invite" ? `When are you free? ${p.title}` : `Reminder: please share your availability for ${p.title}`;
+    const hello = i.name ? `Hi ${i.name.split(" ")[0]},` : "Hello,";
+    const intro = [hello,
+      kind === "invite"
+        ? `${fromName} would like to find a time for "${p.title}" (${p.duration_min} minutes)${range ? `, between ${range}` : ""}. Please mark the times that work for you. It takes about a minute and you don't need an account.`
+        : `This is a reminder to mark when you're free for "${p.title}"${p.deadline ? ` by ${fmtWhen(p.deadline, p.timezone)}` : ""}.`];
+    if (note) intro.push(note);
+    if (p.description && kind === "invite") intro.push(p.description);
+    const after = [p.deadline && kind === "invite" ? `Please reply by ${fmtWhen(p.deadline, p.timezone)}.` : null, `Thank you,\n${fromName}`].filter(Boolean);
+    if (token) {
+      try {
+        await gmailSend(token, { to: i.email, toName: i.name, subject, fromName, replyTo: org.email,
+          text: `${intro.join("\n\n")}\n\nChoose your times: ${link}\n\n${after.join("\n\n")}`,
+          html: emailHtml({ heading: p.title, intro, buttonText: "Choose the times that work for me", buttonUrl: link, after, lab: me.lab.name }) });
+        results.push({ id: i.id, email: i.email, sent: true });
+        if (kind === "invite") await sql`UPDATE poll_invitees SET invited_at = NOW() WHERE id = ${i.id}`;
+        else await sql`UPDATE poll_invitees SET reminded_at = NOW() WHERE id = ${i.id}`;
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 400) throw e;
+        results.push({ id: i.id, email: i.email, sent: false, error: e.message });
+      }
+    } else {
+      results.push({ id: i.id, email: i.email, name: i.name, sent: false, link, subject, body: `${intro.join("\n\n")}\n\nChoose your times: ${link}\n\n${after.join("\n\n")}` });
+    }
+  }
+  if (!token && body.mark_sent) {
+    const sentIds = results.map((r) => r.id);
+    if (kind === "invite") await sql`UPDATE poll_invitees SET invited_at = NOW() WHERE id = ANY(${sentIds})`;
+    else await sql`UPDATE poll_invitees SET reminded_at = NOW() WHERE id = ANY(${sentIds})`;
+  }
+  const sent = results.filter((r) => r.sent).length;
+  if (sent) await log(me, kind === "invite" ? "meeting_invites_sent" : "meeting_reminders_sent", "meeting_poll", p.id, `${p.title} (${sent})`);
+  return json({ via: token ? "gmail" : "manual", sent, results });
+});
+
+// Book the chosen time: Google Calendar invite with the meeting link when connected, otherwise an .ics file.
+route("POST", "/polls/:id/schedule", async ({ me, params, body, req }) => {
+  requireScheduler(me);
+  const p = await getPoll(me, params.id);
+  if (!canManagePoll(me, p)) deny("Only the organizer or the lab owner can book this meeting");
+  let start = body.start ? new Date(body.start) : null;
+  if (body.slot_id) {
+    const [s] = await sql`SELECT starts_at FROM poll_slots WHERE id = ${body.slot_id} AND poll_id = ${p.id}`;
+    if (!s) return err("That time option isn't part of this meeting");
+    start = new Date(s.starts_at);
+  }
+  if (!start || isNaN(start)) return err("Choose a time");
+  const link = String(body.meeting_link || "").trim();
+  if (link && !/^https?:\/\/\S+$/i.test(link)) return err("The meeting link should start with https://");
+  const end = new Date(start.getTime() + p.duration_min * 60000);
+  if (Array.isArray(body.attendee_ids)) {
+    const ids = body.attendee_ids.map(Number);
+    await sql`UPDATE poll_invitees SET include_in_invite = (id = ANY(${ids})) WHERE poll_id = ${p.id}`;
+  }
+  const [poll] = await sql`
+    UPDATE meeting_polls SET status = 'scheduled', final_start = ${start.toISOString()}, final_end = ${end.toISOString()},
+      meeting_link = ${clean(link)}, meeting_details = ${clean(String(body.meeting_details || "").trim().slice(0, 2000))}, updated_at = NOW()
+    WHERE id = ${p.id} RETURNING *`;
+  const attendees = await sql`SELECT name, email FROM poll_invitees WHERE poll_id = ${p.id} AND include_in_invite ORDER BY id`;
+  let calendar = null, calendar_error = null;
+  if (body.send_calendar !== false) {
+    const token = await mailToken(me);
+    if (token) {
+      const origin = new URL(req.url).origin;
+      const event = {
+        summary: poll.title,
+        description: [poll.description, poll.meeting_link && `Join: ${poll.meeting_link}`, poll.meeting_details,
+          `Scheduled with Research Lab Hub: ${origin}`].filter(Boolean).join("\n\n"),
+        location: poll.meeting_link || undefined,
+        start: { dateTime: poll.final_start.toISOString ? poll.final_start.toISOString() : poll.final_start, timeZone: poll.timezone },
+        end: { dateTime: poll.final_end.toISOString ? poll.final_end.toISOString() : poll.final_end, timeZone: poll.timezone },
+        attendees: attendees.map((a) => ({ email: a.email, displayName: a.name || undefined })),
+        reminders: { useDefault: true },
+      };
+      const base = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+      const url = p.calendar_event_id ? `${base}/${encodeURIComponent(p.calendar_event_id)}?sendUpdates=all` : `${base}?sendUpdates=all`;
+      const res = await fetch(url, { method: p.calendar_event_id ? "PATCH" : "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(event) });
+      if (res.ok) {
+        const ev = await res.json();
+        await sql`UPDATE meeting_polls SET calendar_event_id = ${ev.id}, calendar_event_link = ${ev.htmlLink || null} WHERE id = ${p.id}`;
+        calendar = { id: ev.id, link: ev.htmlLink || null, invited: attendees.length };
+      } else {
+        const t = await res.text();
+        calendar_error = res.status === 403 && /has not been used|disabled/i.test(t)
+          ? "Turn on the Google Calendar API in your Google Cloud project, then press Send invite again."
+          : `Google Calendar didn't accept the invite (${res.status}).`;
+        console.error("calendar", res.status, t.slice(0, 300));
+      }
+    }
+  }
+  await log(me, "meeting_scheduled", "meeting_poll", p.id, `${poll.title}: ${fmtWhen(start, poll.timezone)}`);
+  return json({ ok: true, calendar, calendar_error, attendees });
+});
+
+route("POST", "/polls/:id/cancel", async ({ me, params, body }) => {
+  requireScheduler(me);
+  const p = await getPoll(me, params.id);
+  if (!canManagePoll(me, p)) deny("Only the organizer or the lab owner can cancel this meeting");
+  let calendar_cancelled = false;
+  if (p.calendar_event_id && body.notify !== false) {
+    const token = await mailToken(me);
+    if (token) {
+      const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(p.calendar_event_id)}?sendUpdates=all`,
+        { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
+      calendar_cancelled = res.ok || res.status === 410 || res.status === 404;
+    }
+  }
+  await sql`UPDATE meeting_polls SET status = 'cancelled', calendar_event_id = ${calendar_cancelled ? null : p.calendar_event_id}, updated_at = NOW() WHERE id = ${p.id}`;
+  await log(me, "meeting_cancelled", "meeting_poll", p.id, p.title);
+  return json({ ok: true, calendar_cancelled });
+});
+// Back to collecting availability (e.g. to pick another time). Any Google invite stays until rebooked or cancelled.
+route("POST", "/polls/:id/reopen", async ({ me, params }) => {
+  requireScheduler(me);
+  const p = await getPoll(me, params.id);
+  if (!canManagePoll(me, p)) deny();
+  await sql`UPDATE meeting_polls SET status = 'open', updated_at = NOW() WHERE id = ${p.id}`;
+  return json({ ok: true });
+});
+route("GET", "/polls/:id/invite.ics", async ({ me, params }) => {
+  requireScheduler(me);
+  const p = await getPoll(me, params.id);
+  if (!p.final_start) notFound();
+  const [org] = await sql`SELECT full_name, email FROM members WHERE id = ${p.organizer_id}`;
+  return new Response(icsFor(p, org), { headers: { "Content-Type": "text/calendar; charset=utf-8",
+    "Content-Disposition": `attachment; filename="meeting-${p.id}.ics"` } });
+});
+
+// --- public pages (no login): personal availability links and the shareable sign-up link ---
+async function publicPoll(p) {
+  const [org] = await sql`SELECT full_name, email FROM members WHERE id = ${p.organizer_id}`;
+  const [lab] = await sql`SELECT name FROM labs WHERE id = ${p.lab_id}`;
+  const slots = await sql`SELECT id, starts_at FROM poll_slots WHERE poll_id = ${p.id} ORDER BY starts_at`;
+  return { title: p.title, description: p.description, duration_min: p.duration_min, timezone: p.timezone, deadline: p.deadline,
+    status: p.status, organizer: org ? org.full_name || org.email : null, lab: lab?.name || null, slots };
+}
+async function inviteeByToken(token) {
+  if (!/^[a-f0-9]{40}$/.test(token)) notFound();
+  const [i] = await sql`SELECT i.*, row_to_json(p) AS poll FROM poll_invitees i JOIN meeting_polls p ON p.id = i.poll_id WHERE i.token = ${token}`;
+  if (!i) notFound();
+  return i;
+}
+route("GET", "/public/meet/:token", async ({ params }) => {
+  const i = await inviteeByToken(params.token);
+  const p = i.poll;
+  const answers = await sql`SELECT slot_id, answer FROM poll_answers WHERE invitee_id = ${i.id}`;
+  const out = await publicPoll(p);
+  if (p.status === "scheduled" && i.include_in_invite) {
+    Object.assign(out, { final_start: p.final_start, final_end: p.final_end, meeting_link: p.meeting_link, meeting_details: p.meeting_details });
+  } else if (p.status === "scheduled") {
+    out.final_start = p.final_start; // a time was chosen, but this person isn't on the invite
+    out.not_invited = true;
+  }
+  return json({ ...out, me: { name: i.name, email: i.email, comment: i.comment, timezone: i.timezone, responded_at: i.responded_at,
+    answers: Object.fromEntries(answers.map((a) => [a.slot_id, a.answer])) } });
+}, { public: true });
+
+route("PUT", "/public/meet/:token", async ({ params, body }) => {
+  const i = await inviteeByToken(params.token);
+  if (i.poll.status !== "open") return err(i.poll.status === "scheduled" ? "A time has already been chosen for this meeting" : "This meeting was cancelled");
+  const slotIds = new Set((await sql`SELECT id FROM poll_slots WHERE poll_id = ${i.poll_id}`).map((s) => s.id));
+  const answers = Object.entries(body.answers && typeof body.answers === "object" ? body.answers : {})
+    .map(([k, v]) => [Number(k), v === "maybe" ? "maybe" : "yes"]).filter(([k, v]) => slotIds.has(k) && v);
+  await sql`DELETE FROM poll_answers WHERE invitee_id = ${i.id}`;
+  for (const [slot, answer] of answers) await sql`INSERT INTO poll_answers (invitee_id, slot_id, answer) VALUES (${i.id}, ${slot}, ${answer})`;
+  const tz = body.timezone && validZone(String(body.timezone)) ? String(body.timezone) : i.timezone;
+  await sql`UPDATE poll_invitees SET responded_at = NOW(), timezone = ${tz},
+      comment = ${clean(String(body.comment || "").trim().slice(0, 1000))},
+      name = ${body.name ? String(body.name).trim().slice(0, 120) : i.name} WHERE id = ${i.id}`;
+  return json({ ok: true, saved: answers.length });
+}, { public: true });
+
+route("GET", "/public/meet/:token/invite.ics", async ({ params }) => {
+  const i = await inviteeByToken(params.token);
+  if (i.poll.status !== "scheduled" || !i.include_in_invite) notFound();
+  const [org] = await sql`SELECT full_name, email FROM members WHERE id = ${i.poll.organizer_id}`;
+  return new Response(icsFor(i.poll, org), { headers: { "Content-Type": "text/calendar; charset=utf-8",
+    "Content-Disposition": `attachment; filename="meeting.ics"` } });
+}, { public: true });
+
+async function pollByPublicToken(token) {
+  if (!/^[a-f0-9]{40}$/.test(token)) notFound();
+  const [p] = await sql`SELECT * FROM meeting_polls WHERE public_token = ${token}`;
+  if (!p || !p.allow_public) notFound();
+  return p;
+}
+route("GET", "/public/join/:token", async ({ params }) => {
+  const p = await pollByPublicToken(params.token);
+  const out = await publicPoll(p);
+  delete out.slots;
+  return json(out);
+}, { public: true });
+// Someone with the shareable link adds themselves and gets their own personal link.
+// An email already on the list never gets that person's link back here: it is re-sent to that inbox instead.
+route("POST", "/public/join/:token", async ({ params, body, req }) => {
+  const p = await pollByPublicToken(params.token);
+  if (p.status !== "open") return err("This meeting is no longer collecting availability");
+  const email = String(body.email || "").trim().toLowerCase();
+  const name = String(body.name || "").trim().slice(0, 120);
+  if (!name) return err("Please enter your name");
+  if (!EMAIL_RE.test(email)) return err("Please enter a valid email address");
+  const [existing] = await sql`SELECT * FROM poll_invitees WHERE poll_id = ${p.id} AND email = ${email}`;
+  if (existing) {
+    let resent = false;
+    const [org] = await sql`SELECT m.id, m.full_name, m.email, lm.role FROM members m JOIN lab_members lm ON lm.member_id = m.id AND lm.lab_id = ${p.lab_id} WHERE m.id = ${p.organizer_id}`;
+    if (org) {
+      try {
+        const token = await mailToken({ id: org.id, lab_id: p.lab_id });
+        if (token) {
+          const link = `${new URL(req.url).origin}/meet/${existing.token}`;
+          const [lab] = await sql`SELECT name FROM labs WHERE id = ${p.lab_id}`;
+          await gmailSend(token, { to: email, toName: existing.name, subject: `Your link for ${p.title}`, fromName: org.full_name || org.email, replyTo: org.email,
+            text: `Here is your personal link to mark your availability for "${p.title}": ${link}`,
+            html: emailHtml({ heading: p.title, intro: ["Here is your personal link to mark when you're free."], buttonText: "Choose my times", buttonUrl: link, after: [], lab: lab?.name || "" }) });
+          resent = true;
+        }
+      } catch (e) { console.error(e); }
+    }
+    return json({ exists: true, resent }, 200);
+  }
+  const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM poll_invitees WHERE poll_id = ${p.id}`;
+  if (n >= MAX_INVITEES) return err("This meeting is full");
+  const [mem] = await sql`SELECT m.id FROM members m JOIN lab_members lm ON lm.member_id = m.id AND lm.lab_id = ${p.lab_id} WHERE lower(m.email) = ${email}`;
+  const [i] = await sql`INSERT INTO poll_invitees (poll_id, name, email, token, member_id, self_added) VALUES (${p.id}, ${name}, ${email}, ${newToken()}, ${mem?.id || null}, TRUE)
+                        RETURNING token`;
+  return json({ token: i.token }, 201);
+}, { public: true });
 
 // ---------- entry point ----------
 export default async (req) => {

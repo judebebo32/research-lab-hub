@@ -78,6 +78,13 @@ If you use **AI import**, the CV or text you provide is sent to an AI model (Cla
 - **Don't store regulated data.** Do not upload protected health information, identifiable human-subject data, export-controlled or classified information, passwords, or financial account numbers.
 - Follow the [Code of Conduct](https://github.com/judebebo32/research-lab-hub/blob/main/CODE_OF_CONDUCT.md).
 
+## Meeting scheduling
+
+- **What is stored:** for each meeting, its title, details and time options, and for each invitee their name, email address, the times they marked, an optional note, and their time zone. People outside the lab never need an account.
+- **Who sees it:** the lab owner and lab admins. Each invitee's personal link shows only that meeting and their own answers, never other invitees' names or emails. The meeting link is shown only to people on the final invite.
+- **Gmail and Google Calendar (optional):** an organizer can connect their own Google account so invitations come from their Gmail and the booked meeting is sent from their Google Calendar. The app asks only for permission to send email and to manage the calendar events it creates. It cannot read the inbox or other calendar events. Each organizer connects and disconnects their own account; the connection is used only when they press Send or Book.
+- **Deleting:** deleting a meeting removes everyone's answers and turns off all its links.
+
 ## Email
 
 When the lab owner or an admin sends an announcement, it is emailed to the lab's active members. If the platform has an email service configured, the email is sent through it with the sender's address as the reply-to; otherwise the sender's own email app opens with everyone in BCC.

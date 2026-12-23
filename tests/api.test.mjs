@@ -311,6 +311,85 @@ r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" i
   r = await call(P2, "GET", `/conversations/${gen.id}/messages`); ok(r.s !== 200, "other lab can't read this lab's channel");
 }
 
+// --- meeting scheduling (simulated Gmail + Google Calendar) ---
+{
+  const L = LAB1, H = { "x-lab-id": String(LAB1) };
+  const sentMail = [], events = [];
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.startsWith("https://oauth2.googleapis.com/token")) { const b = String(init.body); return Response.json(b.includes("authorization_code") ? { access_token: "mt", refresh_token: "mrt", scope: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events" } : { access_token: "mt" }); }
+    if (u.startsWith("https://openidconnect.googleapis.com/v1/userinfo")) return Response.json({ email: "pi.gmail@gmail.com" });
+    if (u.startsWith("https://gmail.googleapis.com/")) { sentMail.push(Buffer.from(JSON.parse(init.body).raw, "base64url").toString("utf8")); return Response.json({ id: "g" + sentMail.length }); }
+    if (u.startsWith("https://www.googleapis.com/calendar/v3/")) { events.push({ method: init.method, url: u, body: init.body ? JSON.parse(init.body) : null }); return init.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({ id: "ev1", htmlLink: "https://calendar.google.com/event?eid=ev1" }); }
+    return prevFetch(url, init);
+  };
+  r = await call(ST3, "GET", "/polls", undefined, L); ok(r.s === 403, "students can't use scheduling");
+  const day = new Date(Date.now() + 3 * 864e5); day.setUTCHours(14, 0, 0, 0);
+  const slots = [0, 1, 2, 24].map((h) => new Date(day.getTime() + h * 3600e3).toISOString());
+  r = await call(PI, "POST", "/polls", { title: "Thesis committee meeting", description: "Agenda: chapter 2", duration_min: 60, timezone: "America/New_York",
+    slots: [...slots, "not a date"], invitees: [{ name: "Amy Chen", email: "Amy.Chen@example.org" }, { email: "bad-address" }, { name: "Prof Lee", email: "lee@other.edu" }, { email: "amy.chen@example.org" }] }, L);
+  ok(r.s === 201, "PI creates a meeting poll"); const pid = r.j.id;
+  r = await call(PI, "GET", `/polls/${pid}`, undefined, L);
+  ok(r.j.slots.length === 4 && r.j.invitees.length === 2 && r.j.invitees[0].email === "amy.chen@example.org" && r.j.invitees[0].link.includes("/meet/"), "valid slots and de-duplicated invitees saved, personal links made");
+  ok(!("public_token" in r.j.poll && r.j.poll.public_token) && r.j.poll.public_link.includes("/meet/join/"), "shareable link returned");
+  ok(r.j.google.has_client && !r.j.google.connected, "Google app available but Gmail not connected yet");
+  const amyTok = r.j.invitees[0].link.split("/meet/")[1], leeTok = r.j.invitees[1].link.split("/meet/")[1], joinTok = r.j.poll.public_link.split("/meet/join/")[1];
+  // Without Gmail: the app hands back ready-to-send messages instead
+  r = await call(PI, "POST", `/polls/${pid}/send`, { kind: "invite" }, L);
+  ok(r.j.via === "manual" && r.j.results.length === 2 && r.j.results[0].link.includes(amyTok) && r.j.results[0].body.includes("Thesis committee"), "without Gmail: messages prepared for manual sending");
+  // Connect Gmail & Calendar
+  r = await call(ST3, "POST", "/scheduling/google/connect", undefined, L); ok(r.s === 403, "students can't connect Gmail");
+  r = await call(PI, "POST", "/scheduling/google/connect", undefined, L); const gu = new URL(r.j.url);
+  ok(gu.searchParams.get("scope").includes("gmail.send") && gu.searchParams.get("scope").includes("calendar.events") && !gu.searchParams.get("scope").includes("drive") && gu.searchParams.get("redirect_uri").endsWith("/api/drive/callback"), "Gmail connect asks only for send + calendar events, reusing the Drive redirect address");
+  let cr = await raw(PI, "GET", `/drive/callback?code=x&state=${gu.searchParams.get("state").replace(/\.[^.]+\.mail$/, ".bogus.mail")}`);
+  ok(cr.headers.get("location").includes("/scheduling?google_error=expired"), "wrong state rejected");
+  cr = await raw(PI, "GET", `/drive/callback?code=x&state=${gu.searchParams.get("state")}`); ok(cr.headers.get("location").includes("/scheduling?google=connected"), "Gmail connected");
+  r = await call(PI, "GET", "/scheduling/google", undefined, L); ok(r.j.connected && r.j.email === "pi.gmail@gmail.com", "connection shows Gmail address");
+  r = await call(CO, "GET", "/scheduling/google", undefined, L); ok(r.j.connected === false, "each organizer connects their own Gmail");
+  r = await call(PI, "POST", `/polls/${pid}/send`, { kind: "invite", message: "Looking forward!" }, L);
+  ok(r.j.via === "gmail" && r.j.sent === 2 && sentMail.length === 2 && sentMail[0].includes("To: ") && sentMail[0].includes("amy.chen@example.org"), "invitations emailed through Gmail");
+  ok(Buffer.from(sentMail[0].split("base64\r\n\r\n")[1].split("\r\n")[0], "base64").toString().includes(amyTok), "each email carries that person's own link");
+  r = await call(PI, "POST", `/polls/${pid}/send`, { kind: "invite" }, L); ok(r.s === 400, "no duplicate invitations");
+  // Public page, no login
+  r = await call(null, "GET", `/public/meet/${amyTok}`); ok(r.s === 200 && r.j.slots.length === 4 && r.j.organizer === "Jude Okolie" && r.j.me.email === "amy.chen@example.org" && !JSON.stringify(r.j).includes("lee@other.edu"), "invitee page works without login and hides other invitees");
+  r = await call(null, "GET", `/public/meet/${"0".repeat(40)}`); ok(r.s === 404, "unknown link -> 404");
+  const sl = r.j?.slots; const S = (await call(null, "GET", `/public/meet/${amyTok}`)).j.slots;
+  r = await call(null, "PUT", `/public/meet/${amyTok}`, { answers: { [S[0].id]: "yes", [S[1].id]: "maybe", 999999: "yes" }, comment: "Prefer mornings", timezone: "Europe/London" });
+  ok(r.s === 200 && r.j.saved === 2, "invitee saves availability (unknown slots ignored)");
+  await call(null, "PUT", `/public/meet/${leeTok}`, { answers: { [S[0].id]: "yes", [S[3].id]: "yes" } });
+  r = await call(PI, "GET", `/polls/${pid}`, undefined, L);
+  ok(r.j.slots[0].answers.length === 2 && r.j.invitees[0].comment === "Prefer mornings" && r.j.invitees[0].timezone === "Europe/London", "organizer sees everyone's answers");
+  r = await call(PI, "POST", `/polls/${pid}/send`, { kind: "reminder" }, L); ok(r.s === 400, "no reminders when everyone answered");
+  // Shareable link
+  r = await call(null, "POST", `/public/join/${joinTok}`, { name: "New Person", email: "new@uni.edu" }); ok(r.s === 201 && r.j.token.length === 40, "anyone with the shareable link can add themselves");
+  const before = sentMail.length;
+  r = await call(null, "POST", `/public/join/${joinTok}`, { name: "Impostor", email: "amy.chen@example.org" }); ok(r.j.exists && !r.j.token && r.j.resent && sentMail.length === before + 1, "existing email never gets the link on screen; it's re-sent to that inbox");
+  r = await call(PI, "POST", `/polls/${pid}/send`, { kind: "reminder" }, L); ok(r.j.sent === 1, "reminder goes only to the person who hasn't answered");
+  await call(PI, "PUT", `/polls/${pid}`, { allow_public: false }, L);
+  r = await call(null, "GET", `/public/join/${joinTok}`); ok(r.s === 404, "shareable link can be switched off");
+  // Book it
+  r = await call(CO, "POST", `/polls/${pid}/schedule`, { slot_id: S[0].id }, L); ok(r.s === 403, "only organizer or owner can book");
+  r = await call(PI, "POST", `/polls/${pid}/schedule`, { slot_id: S[0].id, meeting_link: "javascript:alert(1)" }, L); ok(r.s === 400, "meeting link must be a web address");
+  const amyId = (await call(PI, "GET", `/polls/${pid}`, undefined, L)).j.invitees[0].id, leeId = (await call(PI, "GET", `/polls/${pid}`, undefined, L)).j.invitees[1].id;
+  r = await call(PI, "POST", `/polls/${pid}/schedule`, { slot_id: S[0].id, meeting_link: "https://bucknell.zoom.us/j/123456789", meeting_details: "Passcode 4321", attendee_ids: [amyId, leeId] }, L);
+  const ev = events.at(-1);
+  ok(r.j.calendar?.id === "ev1" && ev.method === "POST" && ev.url.includes("sendUpdates=all") && ev.body.attendees.length === 2 && ev.body.location === "https://bucknell.zoom.us/j/123456789" && ev.body.description.includes("Passcode 4321"), "Google Calendar invite sent with Zoom link to chosen people");
+  r = await call(null, "GET", `/public/meet/${amyTok}`); ok(r.j.status === "scheduled" && r.j.meeting_link.includes("zoom.us"), "invitee page shows the booked time and Zoom link");
+  const newTok = (await call(PI, "GET", `/polls/${pid}`, undefined, L)).j.invitees.find((i) => i.email === "new@uni.edu").link.split("/meet/")[1];
+  r = await call(null, "GET", `/public/meet/${newTok}`); ok(r.j.not_invited && !r.j.meeting_link, "people left off the invite don't see the meeting link");
+  let ir = await raw(null, "GET", `/public/meet/${amyTok}/invite.ics`); const ics = await ir.text(); ok(ir.status === 200 && ics.includes("BEGIN:VEVENT") && ics.includes("zoom.us"), "calendar file for Apple/Outlook");
+  r = await call(null, "PUT", `/public/meet/${amyTok}`, { answers: {} }); ok(r.s === 400, "answers locked once booked");
+  r = await call(PI, "POST", `/polls/${pid}/schedule`, { slot_id: S[3].id, meeting_link: "https://bucknell.zoom.us/j/123456789" }, L); ok(events.at(-1).method === "PATCH", "rescheduling updates the same calendar event");
+  r = await call(PI, "POST", `/polls/${pid}/cancel`, {}, L); ok(r.j.calendar_cancelled && events.at(-1).method === "DELETE", "cancel removes the event and notifies guests");
+  r = await call(P2, "GET", `/polls/${pid}`); ok(r.s !== 200, "other labs can't see this meeting");
+  r = await call(PI, "GET", "/polls", undefined, L); ok(r.j.some((x) => x.id === pid && x.status === "cancelled" && x.invited === 3), "meeting list");
+  r = await call(PI, "POST", "/scheduling/google/disconnect", undefined, L); r = await call(PI, "GET", "/scheduling/google", undefined, L); ok(!r.j.connected, "Gmail disconnects");
+  r = await call(PI, "DELETE", `/polls/${pid}`, undefined, L); ok(r.s === 200, "meeting deleted");
+  r = await call(null, "GET", `/public/meet/${amyTok}`); ok(r.s === 404, "links stop working after delete");
+  globalThis.fetch = prevFetch;
+}
+
 // --- deleting a lab and accounts ---
 await call(PI, "POST", `/platform/labs/${LAB2}/reactivate`, {});
 r = await call(ST3, "DELETE", "/lab", { confirm: "second-lab" }, LAB2); ok(r.s === 403, "only the owner can delete a lab");

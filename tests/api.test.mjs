@@ -387,6 +387,23 @@ r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" i
   r = await call(PI, "POST", "/scheduling/google/disconnect", undefined, L); r = await call(PI, "GET", "/scheduling/google", undefined, L); ok(!r.j.connected, "Gmail disconnects");
   r = await call(PI, "DELETE", `/polls/${pid}`, undefined, L); ok(r.s === 200, "meeting deleted");
   r = await call(null, "GET", `/public/meet/${amyTok}`); ok(r.s === 404, "links stop working after delete");
+  // Meeting link set up front, and saved email groups
+  r = await call(PI, "POST", "/polls", { title: "Lab check-in", duration_min: 30, timezone: "America/New_York", slots, meeting_link: "https://bucknell.zoom.us/j/555", meeting_details: "Passcode 1" }, L);
+  const p2 = r.j.id; ok(r.s === 201 && r.j.meeting_link === "https://bucknell.zoom.us/j/555", "Zoom link can be added when creating a meeting");
+  r = await call(PI, "POST", "/polls", { title: "x", duration_min: 30, timezone: "America/New_York", slots, meeting_link: "zoom dot us" }, L); ok(r.s === 400, "bad meeting link rejected");
+  r = await call(PI, "PUT", `/polls/${p2}`, { meeting_link: "https://bucknell.zoom.us/j/777" }, L);
+  r = await call(PI, "GET", `/polls/${p2}`, undefined, L); ok(r.j.poll.meeting_link.endsWith("/777") && r.j.poll.meeting_details === "Passcode 1", "Zoom link can be changed later");
+  r = await call(PI, "POST", `/polls/${p2}/schedule`, { slot_id: r.j.slots[0].id, attendee_ids: [] }, L);
+  r = await call(PI, "GET", `/polls/${p2}`, undefined, L); ok(r.j.poll.status === "scheduled" && r.j.poll.meeting_link.endsWith("/777"), "booking keeps the saved Zoom link");
+  await call(PI, "DELETE", `/polls/${p2}`, undefined, L);
+  r = await call(ST3, "GET", "/contact-groups", undefined, L); ok(r.s === 403, "students can't see email groups");
+  r = await call(PI, "POST", "/contact-groups", { name: "Amy's committee", people: [{ name: "Ada Lee", email: "Ada.Lee@psu.edu" }, { email: "nope" }, { email: "sam@unam.mx" }] }, L);
+  ok(r.s === 201 && r.j.people.length === 2 && r.j.people[0].email === "ada.lee@psu.edu", "email group saved (invalid addresses dropped)"); const gid = r.j.id;
+  r = await call(PI, "POST", "/contact-groups", { name: "amy's COMMITTEE", people: [{ email: "a@b.co" }] }, L); ok(r.s === 400, "duplicate group name rejected");
+  r = await call(CO, "GET", "/contact-groups", undefined, L); ok(r.j.length === 1, "groups shared with lab admins");
+  r = await call(CO, "PUT", `/contact-groups/${gid}`, { people: [{ email: "ada.lee@psu.edu" }] }, L); ok(r.s === 200, "admin edits a group");
+  r = await call(P2, "GET", "/contact-groups"); ok(!Array.isArray(r.j) || !r.j.some((g) => g.id === gid), "other labs can't see this lab's groups");
+  r = await call(PI, "DELETE", `/contact-groups/${gid}`, undefined, L); ok(r.s === 200, "group deleted");
   globalThis.fetch = prevFetch;
 }
 

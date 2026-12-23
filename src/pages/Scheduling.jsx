@@ -96,6 +96,7 @@ function MeetingList() {
           </table>
         </div>
       )}
+      <GroupsCard />
     </>
   );
 }
@@ -194,14 +195,36 @@ function parseEmails(text) {
   }
   return out;
 }
-function PeoplePicker({ value, onChange }) {
+function PeoplePicker({ value, onChange, allowSave = true }) {
   const { data } = useApi("/conversations");
+  const { data: groups, reload: reloadGroups } = useApi("/contact-groups");
   const [text, setText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [groupName, setGroupName] = useState("");
+  const [groupMsg, setGroupMsg] = useState("");
   const emails = new Set(value.map((v) => v.email.toLowerCase()));
   const add = (list) => onChange([...value, ...list.filter((p) => !emails.has(p.email.toLowerCase()))]);
   const pasted = parseEmails(text);
+  const saveGroup = async () => {
+    setGroupMsg("");
+    try { await api.post("/contact-groups", { name: groupName, people: value }); setGroupMsg(`Saved as "${groupName}".`); setSaving(false); setGroupName(""); reloadGroups(); }
+    catch (e) { setGroupMsg(e.message); }
+  };
   return (
     <div className="people-picker">
+      {groups?.length > 0 && (
+        <div>
+          <p className="small strong">Saved groups</p>
+          <div className="chips">
+            {groups.map((g) => {
+              const all = g.people.every((p) => emails.has(p.email.toLowerCase()));
+              return <button type="button" key={g.id} className={`chip-btn group ${all ? "on" : ""}`} title={g.people.map((p) => p.name || p.email).join(", ")}
+                onClick={() => all ? onChange(value.filter((v) => !g.people.some((p) => p.email.toLowerCase() === v.email.toLowerCase()))) : add(g.people)}>
+                {all ? "✓ " : "+ "}👥 {g.name} <span className="muted">({g.people.length})</span></button>;
+            })}
+          </div>
+        </div>
+      )}
       {data?.people?.length > 0 && (
         <div>
           <p className="small strong">From your lab</p>
@@ -227,7 +250,81 @@ function PeoplePicker({ value, onChange }) {
           ))}
         </ul>
       )}
+      {allowSave && value.length > 1 && (saving ? (
+        <div className="row">
+          <input autoFocus value={groupName} onChange={(e) => setGroupName(e.target.value)} placeholder="Group name, e.g. Amy's thesis committee" style={{ flex: 1, minWidth: 180 }} />
+          <button type="button" className="small" onClick={saveGroup} disabled={!groupName.trim()}>Save group</button>
+          <button type="button" className="ghost small" onClick={() => setSaving(false)}>Cancel</button>
+        </div>
+      ) : <button type="button" className="link small" onClick={() => { setSaving(true); setGroupMsg(""); }}>💾 Save these {value.length} people as a group for next time</button>)}
+      {groupMsg && <p className="small">{groupMsg}</p>}
     </div>
+  );
+}
+
+// Manage saved groups: rename, change people, delete.
+function GroupsCard() {
+  const { data, reload } = useApi("/contact-groups");
+  const [edit, setEdit] = useState(null);
+  return (
+    <div className="card">
+      <div className="row between">
+        <h3>Email groups</h3>
+        <button className="ghost small" onClick={() => setEdit({ name: "", people: [] })}>+ New group</button>
+      </div>
+      {!data?.length ? <p className="small muted">Save people you invite often (a thesis committee, your whole lab plus collaborators) and add them all to a meeting with one tap. Shared with your lab admins.</p> : (
+        <ul className="list compact">
+          {data.map((g) => (
+            <li key={g.id}>
+              <span><strong>👥 {g.name}</strong> <span className="small muted">{g.people.length} {g.people.length === 1 ? "person" : "people"} · {g.people.slice(0, 4).map((p) => p.name || p.email).join(", ")}{g.people.length > 4 ? "…" : ""}</span></span>
+              <span className="nowrap">
+                <button className="ghost small" onClick={() => setEdit(g)}>Edit</button>{" "}
+                <button className="ghost small danger" onClick={() => confirm(`Delete the group "${g.name}"? Meetings that used it are not affected.`) && api.del(`/contact-groups/${g.id}`).then(reload)}>Delete</button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {edit && <GroupModal group={edit} onClose={() => setEdit(null)} onDone={() => { setEdit(null); reload(); }} />}
+    </div>
+  );
+}
+
+function GroupModal({ group, onClose, onDone }) {
+  const [name, setName] = useState(group.name);
+  const [people, setPeople] = useState(group.people);
+  const [error, setError] = useState("");
+  const save = async () => {
+    try {
+      if (group.id) await api.put(`/contact-groups/${group.id}`, { name, people });
+      else await api.post("/contact-groups", { name, people });
+      onDone();
+    } catch (e) { setError(e.message); }
+  };
+  return (
+    <Modal title={group.id ? "Edit group" : "New email group"} onClose={onClose} wide>
+      <div className="form">
+        <label>Group name<input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Amy's thesis committee" /></label>
+        <PeoplePicker value={people} onChange={setPeople} allowSave={false} />
+        <ErrorMsg error={error} />
+        <div className="row end"><button className="ghost" onClick={onClose}>Cancel</button><button onClick={save} disabled={!name.trim() || !people.length}>Save group</button></div>
+      </div>
+    </Modal>
+  );
+}
+
+// Zoom (or any video) link + extra details, used on the create form, the meeting page and when booking.
+function LinkFields({ link, setLink, details, setDetails, when }) {
+  return (
+    <>
+      <label>Zoom link (optional, you can add it later)
+        <input value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://bucknell.zoom.us/j/…" inputMode="url" />
+        <span className="small muted">In the Zoom app, schedule the meeting{when ? ` for ${when}` : ""} (or use your personal meeting room), click <strong>Copy invitation link</strong>, and paste it here. Teams, Google Meet and other video links work too; leave it empty for an in-person meeting.</span>
+      </label>
+      <label>Meeting ID, passcode, room or agenda (optional)
+        <textarea rows={2} value={details} onChange={(e) => setDetails(e.target.value)} placeholder={"Meeting ID: 912 3456 7890\nPasscode: 482913"} />
+      </label>
+    </>
   );
 }
 
@@ -242,12 +339,14 @@ function NewMeeting() {
   const [slots, setSlots] = useState([]);
   const [people, setPeople] = useState([]);
   const [allowPublic, setAllowPublic] = useState(true);
+  const [link, setLink] = useState("");
+  const [details, setDetails] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true); setError("");
     try {
-      const p = await api.post("/polls", { title, description, duration_min: duration, timezone: tz, slots, invitees: people, allow_public: allowPublic,
+      const p = await api.post("/polls", { title, description, duration_min: duration, timezone: tz, slots, invitees: people, allow_public: allowPublic, meeting_link: link, meeting_details: details,
         deadline: deadline ? zonedToDate(deadline, "23:59", tz).toISOString() : null });
       nav(`/scheduling/${p.id}?created=1`);
     } catch (e) { setError(e.message); setBusy(false); }
@@ -273,6 +372,7 @@ function NewMeeting() {
           </label>
           <label>Reply by (optional)<input type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} /></label>
         </div>
+        <LinkFields link={link} setLink={setLink} details={details} setDetails={setDetails} />
       </div>
       <div className="card form">
         <h3>2. Time options</h3>
@@ -362,6 +462,7 @@ function MeetingDetail({ id }) {
       )}
 
       {poll.status === "open" && <GoogleCard />}
+      {poll.status !== "cancelled" && <LinkCard poll={poll} canEdit={data.can_manage} onSaved={() => { setMsg("Meeting link saved."); reload(); }} />}
 
       <div className="card">
         <div className="row between">
@@ -431,6 +532,36 @@ function MeetingDetail({ id }) {
       {addOpen && <AddPeople pollId={poll.id} onClose={() => setAddOpen(false)} onDone={() => { setAddOpen(false); reload(); }} />}
       {editTimes && <EditTimes poll={poll} slots={slots} onClose={() => setEditTimes(false)} onDone={() => { setEditTimes(false); setMsg("Time options updated."); reload(); }} />}
     </>
+  );
+}
+
+function LinkCard({ poll, canEdit, onSaved }) {
+  const [editing, setEditing] = useState(false);
+  const [link, setLink] = useState(poll.meeting_link || "");
+  const [details, setDetails] = useState(poll.meeting_details || "");
+  const [error, setError] = useState("");
+  const save = async () => {
+    try { await api.put(`/polls/${poll.id}`, { meeting_link: link, meeting_details: details }); setEditing(false); setError(""); onSaved(); }
+    catch (e) { setError(e.message); }
+  };
+  if (editing) {
+    return (
+      <div className="card form">
+        <h3>🎥 Zoom link</h3>
+        <LinkFields link={link} setLink={setLink} details={details} setDetails={setDetails} when={poll.final_start ? fmtFull(poll.final_start, poll.timezone) : null} />
+        {poll.status === "scheduled" && <p className="small muted">Guests see the new link on their personal page right away. To update their calendar invites too, use “Edit details / resend invite”.</p>}
+        <ErrorMsg error={error} />
+        <div className="row end"><button className="ghost" onClick={() => setEditing(false)}>Cancel</button><button onClick={save}>Save link</button></div>
+      </div>
+    );
+  }
+  return (
+    <div className="card link-card">
+      <span className="small"><strong>🎥 Zoom link:</strong>{" "}
+        {poll.meeting_link ? <a href={poll.meeting_link} target="_blank" rel="noopener noreferrer">{poll.meeting_link}</a> : <span className="muted">not added yet. Add it now or when you book the time.</span>}
+        {poll.meeting_details && <span className="muted"> · {poll.meeting_details.split("\n")[0]}{poll.meeting_details.includes("\n") ? "…" : ""}</span>}</span>
+      {canEdit && <button className="ghost small" onClick={() => setEditing(true)}>{poll.meeting_link ? "Change" : "+ Add Zoom link"}</button>}
+    </div>
   );
 }
 
@@ -537,11 +668,7 @@ function BookModal({ poll, slots, invitees, google, initial, onClose, onDone }) 
             {slots.map((s) => <option key={s.id} value={s.id}>{fmtFull(s.starts_at, tz)} · {s.yes.length} yes{s.maybe.length ? `, ${s.maybe.length} if needed` : ""}</option>)}
           </select>
         </label>
-        <label>Zoom link
-          <input value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://bucknell.zoom.us/j/…" inputMode="url" />
-          <span className="small muted">Create the meeting in the Zoom app for {slot ? fmtFull(slot.starts_at, tz) : "this time"} ({poll.duration_min} min), then paste its invite link here. Any video link works (Teams, Meet…), or leave empty for in person.</span>
-        </label>
-        <label>Other details (optional)<textarea rows={2} value={details} onChange={(e) => setDetails(e.target.value)} placeholder="Meeting ID, passcode, room, agenda…" /></label>
+        <LinkFields link={link} setLink={setLink} details={details} setDetails={setDetails} when={slot ? `${fmtFull(slot.starts_at, tz)} (${poll.duration_min} min)` : null} />
         <div>
           <p className="small strong">Who gets the invite</p>
           <ul className="list compact">

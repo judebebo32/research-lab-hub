@@ -1513,6 +1513,12 @@ const mkey = (labId, memberId) => `gmail:${labId}:${memberId}`;
 const newToken = () => crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 8);
 const EMAIL_RE = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
 const MAX_SLOTS = 400, MAX_INVITEES = 300;
+// A meeting link must be a plain web address (Zoom, Teams, Meet…); empty means in person / not decided yet.
+function meetingLink(v) {
+  const link = String(v || "").trim();
+  if (link && !/^https?:\/\/[^\s<>"']+$/i.test(link)) throw new HttpError(400, "The meeting link should be a web address starting with https://");
+  return link || null;
+}
 const requireScheduler = (me) => { if (!isLabStaff(me)) deny("Only the PI and lab admins can schedule meetings"); };
 const validZone = (tz) => { try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return true; } catch { return false; } };
 
@@ -1705,11 +1711,12 @@ route("POST", "/polls", async ({ me, body }) => {
   if (!slots.length) return err("Add at least one time option");
   if (slots.length > MAX_SLOTS) return err(`Up to ${MAX_SLOTS} time options per meeting`);
   if (invitees.length > MAX_INVITEES) return err(`Up to ${MAX_INVITEES} people per meeting`);
+  const link = meetingLink(body.meeting_link);
   const deadline = body.deadline ? new Date(body.deadline) : null;
   const [p] = await sql`
-    INSERT INTO meeting_polls (lab_id, organizer_id, title, description, duration_min, timezone, public_token, allow_public, deadline)
+    INSERT INTO meeting_polls (lab_id, organizer_id, title, description, duration_min, timezone, public_token, allow_public, deadline, meeting_link, meeting_details)
     VALUES (${me.lab_id}, ${me.id}, ${title}, ${clean(String(body.description || "").slice(0, 4000))}, ${duration}, ${tz}, ${newToken()},
-            ${body.allow_public !== false}, ${deadline && !isNaN(deadline) ? deadline.toISOString() : null})
+            ${body.allow_public !== false}, ${deadline && !isNaN(deadline) ? deadline.toISOString() : null}, ${link}, ${clean(String(body.meeting_details || "").trim().slice(0, 2000))})
     RETURNING *`;
   for (const t of slots) await sql`INSERT INTO poll_slots (poll_id, starts_at) VALUES (${p.id}, ${t}) ON CONFLICT DO NOTHING`;
   await addInvitees(p.id, me.lab_id, invitees);
@@ -1751,7 +1758,10 @@ route("PUT", "/polls/:id", async ({ me, params, body }) => {
   await sql`UPDATE meeting_polls SET title = ${title},
       description = ${"description" in body ? clean(String(body.description || "").slice(0, 4000)) : p.description},
       duration_min = ${duration}, allow_public = ${"allow_public" in body ? !!body.allow_public : p.allow_public},
-      deadline = ${deadline && !isNaN(new Date(deadline)) ? new Date(deadline).toISOString() : null}, updated_at = NOW()
+      deadline = ${deadline && !isNaN(new Date(deadline)) ? new Date(deadline).toISOString() : null},
+      meeting_link = ${"meeting_link" in body ? meetingLink(body.meeting_link) : p.meeting_link},
+      meeting_details = ${"meeting_details" in body ? clean(String(body.meeting_details || "").trim().slice(0, 2000)) : p.meeting_details},
+      updated_at = NOW()
     WHERE id = ${p.id}`;
   if (Array.isArray(body.slots)) {
     const want = cleanSlots(body.slots);
@@ -1869,8 +1879,7 @@ route("POST", "/polls/:id/schedule", async ({ me, params, body, req }) => {
     start = new Date(s.starts_at);
   }
   if (!start || isNaN(start)) return err("Choose a time");
-  const link = String(body.meeting_link || "").trim();
-  if (link && !/^https?:\/\/\S+$/i.test(link)) return err("The meeting link should start with https://");
+  const link = "meeting_link" in body ? meetingLink(body.meeting_link) : p.meeting_link;
   const end = new Date(start.getTime() + p.duration_min * 60000);
   if (Array.isArray(body.attendee_ids)) {
     const ids = body.attendee_ids.map(Number);
@@ -1878,7 +1887,7 @@ route("POST", "/polls/:id/schedule", async ({ me, params, body, req }) => {
   }
   const [poll] = await sql`
     UPDATE meeting_polls SET status = 'scheduled', final_start = ${start.toISOString()}, final_end = ${end.toISOString()},
-      meeting_link = ${clean(link)}, meeting_details = ${clean(String(body.meeting_details || "").trim().slice(0, 2000))}, updated_at = NOW()
+      meeting_link = ${link}, meeting_details = ${"meeting_details" in body ? clean(String(body.meeting_details || "").trim().slice(0, 2000)) : p.meeting_details}, updated_at = NOW()
     WHERE id = ${p.id} RETURNING *`;
   const attendees = await sql`SELECT name, email FROM poll_invitees WHERE poll_id = ${p.id} AND include_in_invite ORDER BY id`;
   let calendar = null, calendar_error = null;
@@ -1949,6 +1958,46 @@ route("GET", "/polls/:id/invite.ics", async ({ me, params }) => {
   const [org] = await sql`SELECT full_name, email FROM members WHERE id = ${p.organizer_id}`;
   return new Response(icsFor(p, org), { headers: { "Content-Type": "text/calendar; charset=utf-8",
     "Content-Disposition": `attachment; filename="meeting-${p.id}.ics"` } });
+});
+
+
+// --- saved email groups (shared by the lab owner and admins) ---
+route("GET", "/contact-groups", async ({ me }) => {
+  requireScheduler(me);
+  return json(await sql`SELECT g.id, g.name, g.people, g.updated_at, m.full_name AS created_by_name
+    FROM contact_groups g LEFT JOIN members m ON m.id = g.created_by WHERE g.lab_id = ${me.lab_id} ORDER BY lower(g.name)`);
+});
+async function groupInput(body) {
+  const name = clean(String(body.name || "").trim().slice(0, 80));
+  const people = await cleanInvitees(body.people);
+  if (!name) throw new HttpError(400, "Give the group a name");
+  if (!people.length) throw new HttpError(400, "Add at least one valid email address");
+  if (people.length > MAX_INVITEES) throw new HttpError(400, `Up to ${MAX_INVITEES} people per group`);
+  return { name, people };
+}
+route("POST", "/contact-groups", async ({ me, body }) => {
+  requireScheduler(me);
+  const { name, people } = await groupInput(body);
+  const [dup] = await sql`SELECT id FROM contact_groups WHERE lab_id = ${me.lab_id} AND lower(name) = lower(${name})`;
+  if (dup) return err(`A group called "${name}" already exists`);
+  const [g] = await sql`INSERT INTO contact_groups (lab_id, name, people, created_by) VALUES (${me.lab_id}, ${name}, ${JSON.stringify(people)}::jsonb, ${me.id}) RETURNING *`;
+  return json(g, 201);
+});
+route("PUT", "/contact-groups/:id", async ({ me, params, body }) => {
+  requireScheduler(me);
+  const [g] = await sql`SELECT * FROM contact_groups WHERE id = ${params.id} AND lab_id = ${me.lab_id}`;
+  if (!g) notFound();
+  const { name, people } = await groupInput({ name: body.name ?? g.name, people: body.people ?? g.people });
+  const [dup] = await sql`SELECT id FROM contact_groups WHERE lab_id = ${me.lab_id} AND lower(name) = lower(${name}) AND id <> ${g.id}`;
+  if (dup) return err(`A group called "${name}" already exists`);
+  await sql`UPDATE contact_groups SET name = ${name}, people = ${JSON.stringify(people)}::jsonb, updated_at = NOW() WHERE id = ${g.id}`;
+  return json({ ok: true });
+});
+route("DELETE", "/contact-groups/:id", async ({ me, params }) => {
+  requireScheduler(me);
+  const [g] = await sql`DELETE FROM contact_groups WHERE id = ${params.id} AND lab_id = ${me.lab_id} RETURNING id`;
+  if (!g) notFound();
+  return json({ ok: true });
 });
 
 // --- public pages (no login): personal availability links and the shareable sign-up link ---

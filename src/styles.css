@@ -549,3 +549,7 @@ a.powered-netlify { color: var(--muted); text-decoration: underline; }
 .slot-chip.maybe { background: #f3dba6; border-color: #e2b25a; color: #6b4b0e; }
 .meet-form { margin-top: 1.4rem; padding-top: 1.2rem; border-top: 1px solid var(--line); }
 .meet-booked { background: #f3f8f5; border: 1px solid #bcd6c6; border-radius: 12px; padding: 1rem 1.1rem; margin: 1rem 0; }
+.link-card { display: flex; justify-content: space-between; align-items: center; gap: .8rem; flex-wrap: wrap; padding: .7rem 1rem; }
+.link-card a { overflow-wrap: anywhere; }
+.chip-btn.group { border-style: dashed; }
+.table-wrap + .card { margin-top: 1.2rem; }

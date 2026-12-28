@@ -39,6 +39,7 @@ Built by [Jude Okolie](https://judeokolie.com), a faculty member who runs a rese
 - Everything is organised the way a dossier is: **Teaching, Research and Service**.
 - Daily log: write a few rough lines; the AI turns them into dated record entries under the right area for you to approve.
 - Daily email reminder at your chosen time (skipped on days you've logged), weekly report every Monday and monthly report on the 1st, written by AI and emailed to you (hourly scheduled function `tenure-hourly`).
+- **Weekly online check:** with your ORCID iD (and any news pages you list), the app checks ORCID, OpenAlex and Crossref every Monday. It suggests new publications, talks and awards, plus fixes to existing entries; an AI auditor reviews your whole record for mistakes and an AI verifier double-checks every proposal. Nothing changes until you approve it.
 - On demand: annual activity report or a full dossier draft with narratives for each area, aligned with your institution's guidelines (default preset: McGill University Faculty of Engineering, summarised in `lib/tenurePresets.mjs`; or paste your own); download for Word, print to PDF or edit.
 
 **Meeting scheduling**

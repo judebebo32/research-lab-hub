@@ -424,6 +424,7 @@ r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" i
   r = await call(ST3, "GET", "/tenure/logs", undefined, L); ok(r.s === 403, "students have no tenure log");
   r = await call(PI, "GET", "/tenure/settings", undefined, L);
   ok(r.j.reminder === true && r.j.reminder_time === "17:00" && r.j.weekly && r.j.monthly && r.j.email_channel === null, "default settings: reminders + weekly/monthly reports on, no email connection yet");
+  ok(r.j.preset === "mcgill_engineering" && r.j.presets.mcgill_engineering.text.includes("SUPERIOR"), "McGill Engineering guidelines are the default");
   r = await call(PI, "PUT", "/tenure/settings", { reminder_time: "17:30" }, L); ok(r.s === 400, "reminder time must be on the hour");
   r = await call(PI, "PUT", "/tenure/settings", { reminder_time: "18:00", reminder_days: [1, 2, 3, 4, 5, 9], timezone: "America/New_York", guidelines: "Bucknell: teaching, scholarship, service" }, L); ok(r.s === 200, "settings saved");
   r = await call(PI, "POST", "/tenure/logs", { body: "" }, L); ok(r.s === 400, "empty log rejected");
@@ -448,6 +449,10 @@ r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" i
   await tl.runReport(rid, "https://app.example");
   r = await call(PI, "GET", `/tenure/reports/${rid}`, undefined, L);
   ok(r.j.status === "done" && r.j.use_ai && r.j.content.includes("AI-written") && String(globalThis.__AI_REQ.messages[0].content).includes("Emphasise mentoring") && String(globalThis.__AI_REQ.messages[0].content).includes("Guest lecture on hydrogen"), "AI writes the report from the record and logs");
+  await call(PI, "PUT", "/tenure/settings", { guidelines: "" }, L);
+  r = await call(PI, "POST", "/tenure/reports", { kind: "dossier", period_start: "2026-01-01", period_end: "2026-12-31" }, L); await tl.runReport(r.j.id, "https://app.example");
+  ok(String(globalThis.__AI_REQ.messages[0].content).includes("superior performance in two") || String(globalThis.__AI_REQ.messages[0].content).includes("SUPERIOR performance in TWO"), "with no custom text, the dossier follows McGill's standard");
+  ok(String(globalThis.__AI_REQ.messages[0].content).includes("Readiness against McGill"), "dossier uses the McGill portfolio outline");
   r = await call(PI, "POST", `/tenure/reports/${rid}/email`, {}, L); ok(r.s === 400 && /Connect Gmail/.test(r.j.error), "emailing needs a connection");
   r = await call(PI, "POST", "/tenure/reports", { kind: "custom", period_start: "2026-12-01", period_end: "2026-12-31", use_ai: false }, L);
   await tl.runReport(r.j.id, "https://app.example");

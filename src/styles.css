@@ -618,3 +618,6 @@ textarea.mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size
   .sticky-save { margin: 0 -1rem; padding: .6rem 1rem; border-top: 1px solid var(--line); }
   .page-head .row > * { flex: 1 1 auto; }
 }
+.preset-box { background: #faf9f5; border: 1px solid var(--line); border-radius: 10px; padding: .6rem .9rem; }
+.preset-box summary { cursor: pointer; font-weight: 600; }
+.preset-box .pre { max-height: 360px; overflow: auto; margin-top: .6rem; }

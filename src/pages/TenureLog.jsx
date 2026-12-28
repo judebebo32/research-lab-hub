@@ -318,7 +318,7 @@ export function TenureSettings() {
     setErr("");
     try {
       await api.put("/tenure/settings", { reminder: f.reminder, reminder_time: f.reminder_time, reminder_days: f.reminder_days, timezone: f.timezone,
-        weekly: f.weekly, monthly: f.monthly, email: f.email, guidelines: f.guidelines });
+        weekly: f.weekly, monthly: f.monthly, email: f.email, guidelines: f.guidelines || "", preset: f.preset || "" });
       setMsg("Saved."); reload();
     } catch (e) { setErr(e.message); }
   };
@@ -364,9 +364,34 @@ export function TenureSettings() {
         <p className="small muted">Written by AI as Teaching, Research and Service, saved under Reports and emailed to you.</p>
       </div>
       <div className="card form">
-        <h3>Your institution's tenure guidelines</h3>
-        <p className="small muted">Paste your department's or university's tenure & promotion criteria (or the parts that matter). The AI uses them to word your reports and dossier draft, and to point out gaps.</p>
-        <textarea rows={8} value={f.guidelines || ""} onChange={(e) => set("guidelines", e.target.value)} placeholder="e.g. Candidates are evaluated on teaching, scholarship and service…" />
+        <h3>Tenure guidelines the AI follows</h3>
+        <p className="small muted">Used to sort your daily logs, word your reports, structure your dossier draft and point out gaps.</p>
+        <label>Guidelines
+          <select value={f.guidelines?.trim() ? "custom" : f.preset || ""} onChange={(e) => {
+            const v = e.target.value;
+            if (v === "custom") setF({ ...f, guidelines: f.guidelines?.trim() ? f.guidelines : (f.presets?.[f.preset]?.text || "") });
+            else setF({ ...f, preset: v, guidelines: "" });
+            setMsg("");
+          }}>
+            {Object.entries(f.presets || {}).map(([k, p]) => <option key={k} value={k}>{p.name}{k === "mcgill_engineering" ? " (default)" : ""}</option>)}
+            <option value="custom">My own guidelines (paste or edit)</option>
+            <option value="">None: general Teaching / Research / Service</option>
+          </select>
+        </label>
+        {f.guidelines?.trim() ? (
+          <>
+            <textarea rows={10} value={f.guidelines} onChange={(e) => set("guidelines", e.target.value)} placeholder="Paste your department's or university's tenure & promotion criteria…" />
+            <p className="small muted">Tip: paste your own department's written tenure criteria here; they take priority over any preset.</p>
+          </>
+        ) : f.presets?.[f.preset] ? (
+          <details className="preset-box">
+            <summary>What the {f.presets[f.preset].name} guidelines say (summary)</summary>
+            <div className="pre small">{f.presets[f.preset].text}</div>
+            <p className="small">Official sources:</p>
+            <ul className="small">{f.presets[f.preset].sources.map(([t, u]) => <li key={u}><a href={u} target="_blank" rel="noreferrer">{t}</a></li>)}</ul>
+            <p className="small muted">This is a summary to guide the AI, not the official text. Your department also gives you its own written criteria; add them with “My own guidelines”.</p>
+          </details>
+        ) : <p className="small muted">The AI will use a general Teaching / Research / Service structure.</p>}
       </div>
       <ErrorMsg error={err} />
       <div className="row end sticky-save">{msg && <span className="ok-text small">{msg}</span>}<button onClick={save}>Save settings</button></div>

@@ -39,7 +39,7 @@ Built by [Jude Okolie](https://judeokolie.com), a faculty member who runs a rese
 - Everything is organised the way a dossier is: **Teaching, Research and Service**.
 - Daily log: write a few rough lines; the AI turns them into dated record entries under the right area for you to approve.
 - Daily email reminder at your chosen time (skipped on days you've logged), weekly report every Monday and monthly report on the 1st, written by AI and emailed to you (hourly scheduled function `tenure-hourly`).
-- On demand: annual activity report or a full dossier draft with narratives for each area, aligned with your institution's guidelines; download for Word, print to PDF or edit.
+- On demand: annual activity report or a full dossier draft with narratives for each area, aligned with your institution's guidelines (default preset: McGill University Faculty of Engineering, summarised in `lib/tenurePresets.mjs`; or paste your own); download for Word, print to PDF or edit.
 
 **Meeting scheduling**
 - The lab owner or an admin offers time options (click or drag on a week grid), adds lab members and outside guests, and sends each person a personal link.

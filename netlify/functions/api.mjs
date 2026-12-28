@@ -6,6 +6,7 @@ import { getStore } from "@netlify/blobs";
 import { exportAll, getSetting, setSetting, patchSetting, DRIVE_SCOPE, exchangeCode, googleAccessToken, driveUser,
   createFolder, triggerBackgroundBackup, internalSecret, labName } from "../../lib/backup.mjs";
 import { aiInputs } from "../../lib/tenureAi.mjs";
+import { PRESETS, guidelinesFor } from "../../lib/tenurePresets.mjs";
 import { tenureSettings, tkey, DEFAULT_SETTINGS, emailChannel, emailMember, triggerTenureWork, KIND_TITLE, homeLab, localParts, mdToHtml } from "../../lib/tenureLog.mjs";
 
 const db = getDatabase();
@@ -1162,7 +1163,8 @@ const todayIn = (tz) => { try { return localParts(new Date(), tz).day; } catch {
 route("GET", "/tenure/settings", async ({ me }) => {
   requirePerm(me, "tenure");
   const s = await tenureSettings(me.id);
-  return json({ ...s, last_reminder: undefined, email: s.email || me.email, email_channel: await emailChannel(me.id), today: todayIn(s.timezone) });
+  return json({ ...s, last_reminder: undefined, email: s.email || me.email, email_channel: await emailChannel(me.id), today: todayIn(s.timezone),
+    presets: Object.fromEntries(Object.entries(PRESETS).map(([k, p]) => [k, { name: p.name, sources: p.sources, text: p.text }])) });
 }, { lab: false });
 route("PUT", "/tenure/settings", async ({ me, body }) => {
   requirePerm(me, "tenure");
@@ -1185,6 +1187,7 @@ route("PUT", "/tenure/settings", async ({ me, body }) => {
     next.email = e || null;
   }
   if ("guidelines" in body) next.guidelines = String(body.guidelines || "").slice(0, 60000);
+  if ("preset" in body) next.preset = PRESETS[body.preset] ? body.preset : "";
   await setSetting(tkey(me.id), next);
   return json({ ok: true });
 }, { lab: false });
@@ -1210,7 +1213,7 @@ async function startLogAi(me, log, req) {
   if (limited) return null;
   const s = await tenureSettings(me.id);
   const [job] = await sql`INSERT INTO ai_jobs (owner_id, lab_id, kind, source_name) VALUES (${me.id}, ${me.lab_id || (await homeLab(me.id))}, 'log', ${`Daily log ${String(log.log_date).slice(0, 10)}`}) RETURNING id`;
-  await aiInputs().setJSON(String(job.id), { text: log.body, date: String(log.log_date instanceof Date ? log.log_date.toISOString() : log.log_date).slice(0, 10), log_id: log.id, context: s.guidelines ? s.guidelines.slice(0, 3000) : "" });
+  await aiInputs().setJSON(String(job.id), { text: log.body, date: String(log.log_date instanceof Date ? log.log_date.toISOString() : log.log_date).slice(0, 10), log_id: log.id, context: guidelinesFor(s).slice(0, 3000) });
   await sql`UPDATE tenure_logs SET ai_job_id = ${job.id} WHERE id = ${log.id}`;
   if (!(await startAiJob(req, job.id))) return null;
   return job.id;

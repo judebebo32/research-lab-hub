@@ -78,6 +78,13 @@ If you use **AI import**, the CV or text you provide is sent to an AI model (Cla
 - **Don't store regulated data.** Do not upload protected health information, identifiable human-subject data, export-controlled or classified information, passwords, or financial account numbers.
 - Follow the [Code of Conduct](https://github.com/judebebo32/research-lab-hub/blob/main/CODE_OF_CONDUCT.md).
 
+## Tenure daily logs and reports
+
+- **Private to you:** daily logs, AI-sorted suggestions and generated reports belong to the faculty member who wrote them, like the rest of the tenure record. Lab admins, students and the platform admin cannot see them.
+- **AI:** when you save a log or create a report, its text and the relevant record entries are sent to the AI model (Claude, through Netlify AI Gateway) only to produce that suggestion or report.
+- **Email:** reminders and reports are emailed only to you, through the Gmail account you connected in Scheduling (or the platform's email service, if configured). You can turn reminders and automatic reports off at any time in Tenure & promotion → Settings.
+- **Deleting your account** deletes your logs, reports and settings.
+
 ## Meeting scheduling
 
 - **What is stored:** for each meeting, its title, details and time options, and for each invitee their name, email address, the times they marked, an optional note, and their time zone. People outside the lab never need an account.

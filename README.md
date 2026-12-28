@@ -35,6 +35,12 @@ Built by [Jude Okolie](https://judeokolie.com), a faculty member who runs a rese
 - Announcements are posted in #announcements and emailed to everyone, either through [Resend](https://resend.com) (set `RESEND_API_KEY` and `EMAIL_FROM`) or by opening the sender's own email app with everyone in BCC.
 - Unread badges in the sidebar and on the installed phone app's icon.
 
+**Tenure daily log and reports (private to each faculty member)**
+- Everything is organised the way a dossier is: **Teaching, Research and Service**.
+- Daily log: write a few rough lines; the AI turns them into dated record entries under the right area for you to approve.
+- Daily email reminder at your chosen time (skipped on days you've logged), weekly report every Monday and monthly report on the 1st, written by AI and emailed to you (hourly scheduled function `tenure-hourly`).
+- On demand: annual activity report or a full dossier draft with narratives for each area, aligned with your institution's guidelines; download for Word, print to PDF or edit.
+
 **Meeting scheduling**
 - The lab owner or an admin offers time options (click or drag on a week grid), adds lab members and outside guests, and sends each person a personal link.
 - Guests mark when they're free (yes / if needed) in their own time zone, with no account or login. An optional shareable link lets anyone add themselves.

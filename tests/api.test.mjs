@@ -407,6 +407,92 @@ r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" i
   globalThis.fetch = prevFetch;
 }
 
+// --- daily tenure logs, reminders and reports ---
+{
+  const L = LAB1;
+  const bk = await import(ROOT + "/lib/backup.mjs");
+  const tl = await import(ROOT + "/lib/tenureLog.mjs");
+  const started = [], mails = [];
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes("/.netlify/functions/tenure-ai")) { started.push(JSON.parse(init.body)); return new Response(null, { status: 202 }); }
+    if (u.startsWith("https://oauth2.googleapis.com/token")) return Response.json({ access_token: "mt" });
+    if (u.startsWith("https://gmail.googleapis.com/")) { mails.push(Buffer.from(JSON.parse(init.body).raw, "base64url").toString("utf8")); return Response.json({ id: "m" }); }
+    return prevFetch(url, init);
+  };
+  r = await call(ST3, "GET", "/tenure/logs", undefined, L); ok(r.s === 403, "students have no tenure log");
+  r = await call(PI, "GET", "/tenure/settings", undefined, L);
+  ok(r.j.reminder === true && r.j.reminder_time === "17:00" && r.j.weekly && r.j.monthly && r.j.email_channel === null, "default settings: reminders + weekly/monthly reports on, no email connection yet");
+  r = await call(PI, "PUT", "/tenure/settings", { reminder_time: "17:30" }, L); ok(r.s === 400, "reminder time must be on the hour");
+  r = await call(PI, "PUT", "/tenure/settings", { reminder_time: "18:00", reminder_days: [1, 2, 3, 4, 5, 9], timezone: "America/New_York", guidelines: "Bucknell: teaching, scholarship, service" }, L); ok(r.s === 200, "settings saved");
+  r = await call(PI, "POST", "/tenure/logs", { body: "" }, L); ok(r.s === 400, "empty log rejected");
+  r = await call(PI, "POST", "/tenure/logs", { log_date: "2026-12-21", body: "Gave guest lecture on hydrogen storage in CHEG 470. Reviewed a paper for Fuel." }, L);
+  ok(r.s === 201 && r.j.ai_job_id && started.at(-1).jobId === r.j.ai_job_id, "log saved and AI sorting started"); const lid = r.j.id, ljob = r.j.ai_job_id;
+  await tl.runLogJob(ljob);
+  r = await call(PI, "GET", `/tenure/logs/${lid}/suggestions`, undefined, L);
+  const sug = r.j.result?.items || [];
+  ok(r.j.status === "done" && sug.length === 2 && sug[0].start_date === "2026-12-21" && sug[1].start_date === "2026-12-20", "AI turned the log into 2 dated entries (bad category dropped)");
+  ok(String(globalThis.__AI_REQ.messages[0].content).includes("Bucknell: teaching"), "AI sees the tenure guidelines");
+  r = await call(CO, "GET", `/tenure/logs/${lid}/suggestions`, undefined, L); ok(r.s === 404, "nobody else can see your logs");
+  r = await call(PI, "POST", `/tenure/logs/${lid}/accept`, { items: sug }, L); ok(r.j.added === 2, "suggestions added to the tenure record");
+  r = await call(PI, "GET", "/pi-activities", undefined, L); ok(r.j.some((a) => a.title.startsWith("Guest lecture on hydrogen") && a.area === "teaching") && r.j.some((a) => a.title.startsWith("Reviewer, Fuel") && a.area === "service"), "entries appear in the record under Teaching / Service");
+  ok(r.j.every((a) => ["teaching", "research", "service"].includes(a.area)), "every record entry has a dossier area");
+  r = await call(PI, "POST", "/tenure/logs", { log_date: "2026-12-22", body: "Met with Amy about thesis chapter 2.", sort: false }, L); ok(r.s === 201 && !r.j.ai_job_id, "log without AI");
+  r = await call(PI, "GET", "/tenure/logs", undefined, L); ok(r.j.logs.length === 2 && r.j.logs[0].log_date.slice(0, 10) === "2026-12-22" && r.j.logs[1].added_count === 2, "log history newest first, with added counts");
+  r = await call(CO, "GET", "/tenure/logs", undefined, L); ok(r.s === 403 || (r.j.logs || []).length === 0, "admins don't see the PI's logs");
+  // On-demand report
+  r = await call(PI, "POST", "/tenure/reports", { kind: "custom", period_start: "2026-12-31", period_end: "2026-12-01" }, L); ok(r.s === 400, "bad range rejected");
+  r = await call(PI, "POST", "/tenure/reports", { kind: "dossier", period_start: "2026-01-01", period_end: "2026-12-31", instructions: "Emphasise mentoring" }, L);
+  ok(r.s === 202 && started.at(-1).reportId === r.j.id, "dossier draft started"); const rid = r.j.id;
+  await tl.runReport(rid, "https://app.example");
+  r = await call(PI, "GET", `/tenure/reports/${rid}`, undefined, L);
+  ok(r.j.status === "done" && r.j.use_ai && r.j.content.includes("AI-written") && String(globalThis.__AI_REQ.messages[0].content).includes("Emphasise mentoring") && String(globalThis.__AI_REQ.messages[0].content).includes("Guest lecture on hydrogen"), "AI writes the report from the record and logs");
+  r = await call(PI, "POST", `/tenure/reports/${rid}/email`, {}, L); ok(r.s === 400 && /Connect Gmail/.test(r.j.error), "emailing needs a connection");
+  r = await call(PI, "POST", "/tenure/reports", { kind: "custom", period_start: "2026-12-01", period_end: "2026-12-31", use_ai: false }, L);
+  await tl.runReport(r.j.id, "https://app.example");
+  r = await call(PI, "GET", `/tenure/reports/${r.j.id}`, undefined, L);
+  ok(r.j.content.includes("## Teaching") && r.j.content.includes("## Research") && r.j.content.includes("## Service") && r.j.content.indexOf("## Teaching") < r.j.content.indexOf("## Research") && r.j.content.includes("Guest lecture on hydrogen") && !r.j.use_ai, "plain report organised as Teaching, Research, Service");
+  r = await call(PI, "PUT", `/tenure/reports/${rid}`, { content: "# Edited" }, L); ok(r.s === 200, "report can be edited");
+  r = await call(CO, "GET", `/tenure/reports/${rid}`, undefined, L); ok(r.s === 404, "reports are private");
+  // Gmail connected (from Scheduling) -> reminders and automatic reports by email
+  const lab = await bk.getSetting(`google:${LAB1}`);
+  await bk.setSetting(`gmail:${LAB1}:u-pi`, { client_id: lab.client_id, refresh_token: "r", email: "pi@gmail.com" });
+  r = await call(PI, "GET", "/tenure/settings", undefined, L); ok(r.j.email_channel === "gmail", "uses the Gmail connected in Scheduling");
+  // Wed 2026-12-23 18:00 New York = 23:00 UTC; nothing logged that day
+  mails.length = 0;
+  let res = await tl.hourlyTick("https://app.example", new Date("2026-12-23T23:05:00Z"));
+  ok(res.reminders >= 1 && mails.some((m) => m.includes("Subject: What did you get done today?") && m.toLowerCase().includes("pi@uni.edu")), "daily reminder emailed at the chosen local time");
+  res = await tl.hourlyTick("https://app.example", new Date("2026-12-23T23:40:00Z")); ok(res.reminders === 0, "only one reminder per day");
+  await call(PI, "POST", "/tenure/logs", { log_date: "2026-12-24", body: "Graded finals.", sort: false }, L);
+  mails.length = 0; res = await tl.hourlyTick("https://app.example", new Date("2026-12-24T23:05:00Z")); ok(!mails.length, "no reminder on a day you already logged");
+  mails.length = 0; res = await tl.hourlyTick("https://app.example", new Date("2026-12-26T23:05:00Z")); ok(!mails.length, "no reminder on days you turned off (Saturday)");
+  // Monday 2026-12-28 07:00 New York = 12:00 UTC -> weekly report for Dec 21–27
+  started.length = 0;
+  res = await tl.hourlyTick("https://app.example", new Date("2026-12-28T12:02:00Z"));
+  const myReports = async () => (await call(PI, "GET", "/tenure/reports", undefined, L)).j;
+  const wk = { reportId: (await myReports()).find((x) => x.kind === "weekly")?.id };
+  ok(res.reports >= 1 && wk.reportId && started.some((x) => x.reportId === wk.reportId), "weekly report created on Monday morning");
+  res = await tl.hourlyTick("https://app.example", new Date("2026-12-28T12:30:00Z")); ok(res.reports === 0, "weekly report made only once");
+  mails.length = 0; await tl.runReport(wk.reportId, "https://app.example");
+  r = await call(PI, "GET", `/tenure/reports/${wk.reportId}`, undefined, L);
+  ok(r.j.kind === "weekly" && r.j.period_start.slice(0, 10) === "2026-12-21" && r.j.period_end.slice(0, 10) === "2026-12-27" && r.j.emailed_at && mails.length === 1 && mails[0].includes("Subject: =?UTF-8?B?"), "weekly report written and emailed");
+  // 1 Jan 2027 07:00 New York -> monthly report for December
+  started.length = 0; res = await tl.hourlyTick("https://app.example", new Date("2027-01-01T12:02:00Z"));
+  const mo = { reportId: (await myReports()).find((x) => x.kind === "monthly")?.id }; await tl.runReport(mo.reportId, "https://app.example");
+  r = await call(PI, "GET", `/tenure/reports/${mo.reportId}`, undefined, L);
+  ok(r.j.kind === "monthly" && r.j.period_start.slice(0, 10) === "2026-12-01" && r.j.period_end.slice(0, 10) === "2026-12-31", "monthly report for last month on the 1st");
+  await call(PI, "PUT", "/tenure/settings", { weekly: false, reminder: false }, L);
+  started.length = 0; mails.length = 0;
+  const before = (await myReports()).length;
+  res = await tl.hourlyTick("https://app.example", new Date("2027-01-04T12:02:00Z")); ok((await myReports()).length === before, "weekly reports can be turned off");
+  res = await tl.hourlyTick("https://app.example", new Date("2027-01-04T23:05:00Z")); ok(!mails.length, "reminders can be turned off");
+  r = await call(PI, "GET", "/tenure/reports", undefined, L); ok(r.j.length >= 4, "report history");
+  r = await call(PI, "DELETE", `/tenure/logs/${lid}`, undefined, L); ok(r.s === 200, "log deleted");
+  await bk.setSetting(`gmail:${LAB1}:u-pi`, {});
+  globalThis.fetch = prevFetch;
+}
+
 // --- deleting a lab and accounts ---
 await call(PI, "POST", `/platform/labs/${LAB2}/reactivate`, {});
 r = await call(ST3, "DELETE", "/lab", { confirm: "second-lab" }, LAB2); ok(r.s === 403, "only the owner can delete a lab");

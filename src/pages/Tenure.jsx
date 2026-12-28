@@ -1,7 +1,27 @@
 import { useMemo, useState } from "react";
-import { api, fmtDate, isoDate, downloadCSV } from "../api.js";
+import { NavLink } from "react-router-dom";
+import { api, fmtDate, isoDate, downloadCSV, yearOfDate } from "../api.js";
 import { useApi, Loading, ErrorMsg, PageHead, Modal, Empty } from "../ui.jsx";
 import AiImport from "./AiImport.jsx";
+
+// Dossier areas: every entry sits under Teaching, Research or Service.
+export const AREAS = {
+  teaching: { label: "Teaching", hint: "Courses, curriculum, advising and mentoring students" },
+  research: { label: "Research", hint: "Publications, grants, presentations, research awards" },
+  service: { label: "Service", hint: "Department, university and professional service, reviewing, outreach" },
+};
+export const areaOf = (a) => a.area || (["teaching", "mentoring"].includes(a.category) ? "teaching" : ["service", "outreach"].includes(a.category) ? "service" : "research");
+
+export function TenureTabs() {
+  return (
+    <nav className="subtabs" aria-label="Tenure & promotion">
+      <NavLink to="/tenure" end>Record</NavLink>
+      <NavLink to="/tenure/log">Daily log</NavLink>
+      <NavLink to="/tenure/reports">Reports</NavLink>
+      <NavLink to="/tenure/settings">Settings</NavLink>
+    </nav>
+  );
+}
 
 export const CATS = {
   publication: { label: "Publications", one: "Publication", roleHint: "First / corresponding / co-author", statusHint: "Published, in press, under review" },
@@ -14,54 +34,57 @@ export const CATS = {
   outreach: { label: "Outreach", one: "Outreach activity", roleHint: "", statusHint: "" },
   other: { label: "Other", one: "Activity", roleHint: "", statusHint: "" },
 };
-const BLANK = { category: "publication", title: "", details: "", role: "", start_date: "", end_date: "", amount: "", status: "", link: "" };
+const BLANK = { area: "research", category: "publication", title: "", details: "", role: "", start_date: "", end_date: "", amount: "", status: "", link: "" };
 const money = (n) => Number(n || 0).toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 
 export default function Tenure() {
   const { data, error, loading, reload } = useApi("/pi-activities");
   const summary = useApi("/pi-activities/summary");
   const [cat, setCat] = useState("");
+  const [area, setArea] = useState("");
   const [year, setYear] = useState("");
   const [editing, setEditing] = useState(null);
   const [cvView, setCvView] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiMsg, setAiMsg] = useState("");
 
-  const yearOf = (a) => new Date(a.start_date || a.created_at).getFullYear();
+  const yearOf = (a) => yearOfDate(a.start_date || a.created_at);
   const years = useMemo(() => [...new Set((data || []).map(yearOf))].sort((a, b) => b - a), [data]);
-  const rows = useMemo(() => (data || []).filter((a) => (!cat || a.category === cat) && (!year || yearOf(a) === Number(year))), [data, cat, year]);
+  const rows = useMemo(() => (data || []).filter((a) => (!area || areaOf(a) === area) && (!cat || a.category === cat) && (!year || yearOf(a) === Number(year))), [data, area, cat, year]);
   const totals = useMemo(() => {
-    const t = {};
-    for (const a of rows) {
-      t[a.category] ??= { n: 0, amount: 0 };
-      t[a.category].n++;
-      if (a.category === "grant" && /fund|award/i.test(a.status || "")) t[a.category].amount += Number(a.amount || 0);
+    const t = { teaching: { n: 0 }, research: { n: 0, funded: 0, pubs: 0 }, service: { n: 0 } };
+    for (const a of (data || []).filter((x) => !year || yearOf(x) === Number(year))) {
+      const k = areaOf(a);
+      t[k].n++;
+      if (a.category === "publication") t.research.pubs++;
+      if (a.category === "grant" && /fund|award/i.test(a.status || "")) t.research.funded += Number(a.amount || 0);
     }
     return t;
-  }, [rows]);
+  }, [data, year]);
 
   const reloadAll = () => { reload(); summary.reload(); };
   const exportCSV = () => downloadCSV(`tenure-record-${isoDate(new Date().toISOString())}.csv`, rows, [
-    { label: "Category", value: (r) => CATS[r.category]?.one }, { label: "Title", value: "title" }, { label: "Role", value: "role" },
+    { label: "Area", value: (r) => AREAS[areaOf(r)].label }, { label: "Type", value: (r) => CATS[r.category]?.one }, { label: "Title", value: "title" }, { label: "Role", value: "role" },
     { label: "Status", value: "status" }, { label: "Start", value: (r) => isoDate(r.start_date) }, { label: "End", value: (r) => isoDate(r.end_date) },
     { label: "Amount (USD)", value: "amount" }, { label: "Details", value: "details" }, { label: "Link", value: "link" },
   ]);
 
   return (
     <>
-      <PageHead title="Tenure & promotion record" sub="Private to you. Log activities as they happen so your dossier writes itself.">
+      <PageHead title="Tenure & promotion" sub="Private to you. Organised the way your dossier is: Teaching, Research and Service.">
         <button className="ghost" onClick={exportCSV} disabled={!rows.length}>Export CSV</button>
         <button className="ghost" onClick={() => setCvView(true)} disabled={!rows.length}>Dossier view</button>
         <button className="secondary" onClick={() => setAiOpen(true)}>✨ AI import</button>
-        <button onClick={() => setEditing(BLANK)}>+ Log activity</button>
+        <button onClick={() => setEditing({ ...BLANK, area: area || "research" })}>+ Add entry</button>
       </PageHead>
+      <TenureTabs />
       {aiMsg && <p className="ok">{aiMsg}</p>}
 
-      <div className="stats">
-        {["publication", "grant", "teaching", "mentoring", "service", "presentation"].map((c) => (
-          <button key={c} className={`stat ${cat === c ? "selected" : ""}`} onClick={() => setCat(cat === c ? "" : c)}>
-            <span className="n">{totals[c]?.n || 0}</span>
-            <span className="label">{CATS[c].label}{c === "grant" && totals.grant?.amount ? ` · ${money(totals.grant.amount)} funded` : ""}</span>
+      <div className="stats area-stats">
+        {Object.entries(AREAS).map(([k, v]) => (
+          <button key={k} className={`stat ${area === k ? "selected" : ""}`} onClick={() => { setArea(area === k ? "" : k); setCat(""); }}>
+            <span className="n">{totals[k].n}</span>
+            <span className="label">{v.label}{k === "research" && (totals.research.pubs || totals.research.funded) ? ` · ${totals.research.pubs} publications${totals.research.funded ? ` · ${money(totals.research.funded)} funded` : ""}` : ""}</span>
           </button>
         ))}
       </div>
@@ -70,8 +93,12 @@ export default function Tenure() {
       )}
 
       <div className="toolbar">
+        <select value={area} onChange={(e) => { setArea(e.target.value); setCat(""); }}>
+          <option value="">Teaching, Research & Service</option>
+          {Object.entries(AREAS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+        </select>
         <select value={cat} onChange={(e) => setCat(e.target.value)}>
-          <option value="">All categories</option>
+          <option value="">All types</option>
           {Object.entries(CATS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
         </select>
         <select value={year} onChange={(e) => setYear(e.target.value)}>
@@ -82,16 +109,16 @@ export default function Tenure() {
 
       <ErrorMsg error={error} />
       {loading && !data ? <Loading /> : rows.length === 0 ? (
-        <Empty>No activities logged{cat || year ? " for this filter" : " yet"}. {!cat && !year && <>Fastest start: <button className="link" onClick={() => setAiOpen(true)}>✨ let the AI import your CV</button>.</>}</Empty>
+        <Empty>No entries{cat || year || area ? " for this filter" : " yet"}. {!cat && !year && !area && <>Fastest start: <button className="link" onClick={() => setAiOpen(true)}>✨ let the AI import your CV</button>, then write a <a href="/tenure/log">daily log</a> each day.</>}</Empty>
       ) : (
         <div className="table-wrap">
-          <table>
-            <thead><tr><th>Date</th><th>Type</th><th>Title</th><th>Role</th><th>Status</th><th>Amount</th></tr></thead>
+          <table className="stack-mobile">
+            <thead><tr><th>Date</th><th>Area</th><th>Title</th><th>Role</th><th>Status</th><th>Amount</th></tr></thead>
             <tbody>
               {rows.map((a) => (
                 <tr key={a.id} className="clickable" onClick={() => setEditing(a)}>
                   <td className="nowrap muted">{a.start_date ? fmtDate(a.start_date) : "—"}</td>
-                  <td><span className={`badge c-${a.category}`}>{CATS[a.category]?.one}</span></td>
+                  <td><span className={`badge area-${areaOf(a)}`}>{AREAS[areaOf(a)].label}</span><div className="small muted">{CATS[a.category]?.one}</div></td>
                   <td><strong>{a.title}</strong>{a.details && <div className="muted small clamp">{a.details}</div>}</td>
                   <td>{a.role || "—"}</td>
                   <td>{a.status || "—"}</td>
@@ -112,7 +139,7 @@ export default function Tenure() {
 
 function ActivityForm({ a, onClose, onSaved }) {
   const isNew = !a.id;
-  const [f, setF] = useState(() => ({ ...BLANK, ...Object.fromEntries(Object.entries(a).map(([k, v]) => [k, v ?? ""])), start_date: isoDate(a.start_date), end_date: isoDate(a.end_date) }));
+  const [f, setF] = useState(() => ({ ...BLANK, ...Object.fromEntries(Object.entries(a).map(([k, v]) => [k, v ?? ""])), area: areaOf(a), start_date: isoDate(a.start_date), end_date: isoDate(a.end_date) }));
   const [error, setError] = useState("");
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const c = CATS[f.category];
@@ -128,9 +155,15 @@ function ActivityForm({ a, onClose, onSaved }) {
   return (
     <Modal title={isNew ? "Log an activity" : "Edit activity"} onClose={onClose} wide>
       <form className="form" onSubmit={save}>
+        <div className="segmented" role="radiogroup" aria-label="Dossier area">
+          {Object.entries(AREAS).map(([k, v]) => (
+            <button type="button" key={k} role="radio" aria-checked={f.area === k} className={f.area === k ? "on" : ""} onClick={() => setF({ ...f, area: k })}>{v.label}</button>
+          ))}
+        </div>
+        <p className="small muted">{AREAS[f.area].hint}</p>
         <div className="chips">
           {Object.entries(CATS).map(([k, v]) => (
-            <button type="button" key={k} className={`chip ${f.category === k ? "on" : ""}`} onClick={() => setF({ ...f, category: k })}>{v.one}</button>
+            <button type="button" key={k} className={`chip ${f.category === k ? "on" : ""}`} onClick={() => setF({ ...f, category: k, area: f.category === k ? f.area : areaOf({ category: k }) })}>{v.one}</button>
           ))}
         </div>
         <label>{f.category === "publication" ? "Citation / title" : "Title"} *<input value={f.title} onChange={set("title")} required autoFocus /></label>
@@ -157,25 +190,33 @@ function ActivityForm({ a, onClose, onSaved }) {
 }
 
 function Dossier({ rows, onClose }) {
-  const grouped = Object.keys(CATS).map((k) => [k, rows.filter((r) => r.category === k)]).filter(([, r]) => r.length);
   return (
     <Modal title="Dossier view" onClose={onClose} wide>
       <div className="dossier">
-        {grouped.map(([k, items]) => (
-          <section key={k}>
-            <h3>{CATS[k].label} ({items.length})</h3>
-            <ol>
-              {items.map((a) => (
-                <li key={a.id}>
-                  <strong>{a.title}</strong>
-                  {[a.role, a.status, a.start_date && new Date(a.start_date).getFullYear(), a.amount && money(a.amount)].filter(Boolean).length > 0 &&
-                    <> — {[a.role, a.status, a.start_date && new Date(a.start_date).getFullYear(), a.amount && money(a.amount)].filter(Boolean).join(", ")}</>}
-                  {a.details && <div className="muted small">{a.details}</div>}
-                </li>
+        {Object.entries(AREAS).map(([ak, av]) => {
+          const inArea = rows.filter((r) => areaOf(r) === ak);
+          return (
+            <section key={ak}>
+              <h2>{av.label}</h2>
+              {!inArea.length && <p className="muted small">Nothing recorded yet.</p>}
+              {Object.keys(CATS).map((k) => [k, inArea.filter((r) => r.category === k)]).filter(([, r]) => r.length).map(([k, items]) => (
+                <div key={k}>
+                  <h3>{CATS[k].label} ({items.length})</h3>
+                  <ol>
+                    {items.map((a) => (
+                      <li key={a.id}>
+                        <strong>{a.title}</strong>
+                        {[a.role, a.status, a.start_date && yearOfDate(a.start_date), a.amount && money(a.amount)].filter(Boolean).length > 0 &&
+                          <> — {[a.role, a.status, a.start_date && yearOfDate(a.start_date), a.amount && money(a.amount)].filter(Boolean).join(", ")}</>}
+                        {a.details && <div className="muted small">{a.details}</div>}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
               ))}
-            </ol>
-          </section>
-        ))}
+            </section>
+          );
+        })}
       </div>
       <div className="row end no-print"><button onClick={() => window.print()}>Print / save as PDF</button></div>
     </Modal>

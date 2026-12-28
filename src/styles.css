@@ -553,3 +553,68 @@ a.powered-netlify { color: var(--muted); text-decoration: underline; }
 .link-card a { overflow-wrap: anywhere; }
 .chip-btn.group { border-style: dashed; }
 .table-wrap + .card { margin-top: 1.2rem; }
+
+/* ---------- tenure: tabs, areas, daily log, reports ---------- */
+.subtabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--line); margin: 0 0 1.1rem; overflow-x: auto; scrollbar-width: none; }
+.subtabs::-webkit-scrollbar { display: none; }
+.subtabs a { padding: .55rem .9rem; color: var(--muted); font-weight: 600; text-decoration: none; border-bottom: 2px solid transparent; white-space: nowrap; }
+.subtabs a.active { color: var(--accent); border-bottom-color: var(--accent-2); }
+.area-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.badge.area-teaching { background: #e5effa; color: #1f4f86; }
+.badge.area-research { background: var(--accent-soft); color: var(--accent); }
+.badge.area-service { background: #f6ecdc; color: #7a4f12; }
+.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; align-self: flex-start; }
+.segmented button { background: #fff; color: var(--ink); border: 0; border-radius: 0; padding: .45rem 1rem; font-weight: 600; }
+.segmented button + button { border-left: 1px solid var(--line); }
+.segmented button.on { background: var(--accent); color: #fff; }
+.dossier h2 { margin: 1.4rem 0 .4rem; padding-bottom: .3rem; border-bottom: 2px solid var(--accent-2); }
+.daily-card textarea { font-size: 1rem; }
+.section-title { margin: 1.6rem 0 .6rem; }
+.log-day h4 { margin: 1rem 0 .4rem; color: var(--muted); }
+.log-item { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: .7rem .9rem; margin-bottom: .5rem; }
+.log-actions { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: .4rem; }
+.sugg { display: flex; gap: .6rem; align-items: flex-start; padding: .6rem; border: 1px solid var(--line); border-radius: 10px; }
+.sugg.off { opacity: .5; }
+.sugg-body { flex: 1; display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
+.sugg-body .row select, .sugg-body .row input { width: auto; flex: 1 1 120px; }
+.kind-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: .5rem; }
+.kind { display: flex; flex-direction: column; align-items: flex-start; gap: .2rem; text-align: left; background: #fff; color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: .65rem .8rem; font-weight: 400; }
+.kind.on { border-color: var(--accent-2); background: var(--accent-soft); }
+.report-actions { flex-wrap: wrap; margin-bottom: .8rem; }
+.report-doc { line-height: 1.6; }
+.report-doc h1 { font-size: 1.5rem; margin-top: 0; }
+.report-doc h2 { margin-top: 1.4rem; padding-bottom: .25rem; border-bottom: 1px solid var(--line); }
+textarea.mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .85rem; }
+.sticky-save { position: sticky; bottom: 0; background: var(--bg); padding: .6rem 0; gap: .8rem; align-items: center; }
+@media print { .report-doc { border: 0; padding: 0; } }
+
+/* ---------- phones: every table becomes a list of cards, so no column is cut off ---------- */
+@media (max-width: 640px) {
+  .table-wrap { overflow: visible; border: 0; background: transparent; box-shadow: none; }
+  .table-wrap table, .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; width: 100%; }
+  .table-wrap thead { display: none; }
+  .table-wrap tr { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: .6rem .2rem; margin-bottom: .6rem; }
+  .table-wrap td { border: 0 !important; padding: .2rem .8rem; text-align: left !important; white-space: normal !important; }
+  .table-wrap td[data-label]:not(:first-child)::before { content: attr(data-label); display: block; font-size: .68rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin-top: .15rem; }
+  .table-wrap td:empty, .table-wrap td[data-label=""]::before { display: none; }
+  .table-wrap td:first-child { font-size: 1rem; }
+  .table-wrap td.right, .table-wrap td.nowrap.right { padding-top: .5rem; }
+  .table-wrap tr.clickable:active { background: var(--accent-soft); }
+  /* page headers: buttons wrap into a neat grid instead of running off-screen */
+  .page-head .actions, .page-head > div:last-child { flex-wrap: wrap; }
+  .toolbar { flex-wrap: wrap; }
+  .toolbar > * { flex: 1 1 140px; min-width: 0; }
+  .area-stats .label { font-size: .78rem; }
+  .row { flex-wrap: wrap; }
+}
+@media (max-width: 520px) {
+  .topbar.has-switch .brand-name { display: none; }   /* the lab picker already shows the lab's name */
+  .topbar.has-switch .lab-switch { max-width: 46vw; flex: 1 1 auto; }
+}
+@media (max-width: 640px) {
+  label.check { white-space: normal; align-items: flex-start; }
+  label.check input { margin-top: .2rem; flex: none; }
+  .tabs button, .subtabs a { padding: .55rem .6rem; font-size: .92rem; }
+  .sticky-save { margin: 0 -1rem; padding: .6rem 1rem; border-top: 1px solid var(--line); }
+  .page-head .row > * { flex: 1 1 auto; }
+}

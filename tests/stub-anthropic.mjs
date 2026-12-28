@@ -1,5 +1,12 @@
 export default class Anthropic {
-  constructor() { this.messages = { stream: (req) => { globalThis.__AI_REQ = req; if (req.tools?.[0]?.name === "record_protocol") return { finalMessage: async () => ({
+  constructor() { this.messages = { stream: (req) => { globalThis.__AI_REQ = req;
+    if (req.tools?.[0]?.name === "record_log_items") return { finalMessage: async () => ({ stop_reason: "tool_use", usage: {}, content: [{ type: "tool_use", name: "record_log_items", input: {
+      notes: "Add the DOI once published.", items: [
+        { category: "teaching", title: "Guest lecture on hydrogen storage, CHEG 470", details: "42 students", role: "instructor", date: "", status: "completed", amount: 0 },
+        { category: "service", title: "Reviewer, Fuel (Elsevier)", details: "", role: "reviewer", date: "2026-12-20", status: "completed", amount: 0 },
+        { category: "nonsense", title: "drop", details: "", role: "", date: "", status: "", amount: 0 }] } }] }) };
+    if (!req.tools) return { finalMessage: async () => ({ stop_reason: "end_turn", usage: {}, content: [{ type: "text", text: "# Weekly report\n\n## Teaching\n- Guest lecture (AI-written)" }] }) };
+if (req.tools?.[0]?.name === "record_protocol") return { finalMessage: async () => ({
     stop_reason: "tool_use", usage: {},
     content: [{ type: "tool_use", name: "record_protocol", input: {
       title: "Western blot for p53", project: "", experiment: "EXP-031",

@@ -6,6 +6,7 @@ import { getStore } from "@netlify/blobs";
 import { exportAll, getSetting, setSetting, patchSetting, DRIVE_SCOPE, exchangeCode, googleAccessToken, driveUser,
   createFolder, triggerBackgroundBackup, internalSecret, labName } from "../../lib/backup.mjs";
 import { aiInputs } from "../../lib/tenureAi.mjs";
+import { tenureSettings, tkey, DEFAULT_SETTINGS, emailChannel, emailMember, triggerTenureWork, KIND_TITLE, homeLab, localParts, mdToHtml } from "../../lib/tenureLog.mjs";
 
 const db = getDatabase();
 const sql = db.sql;
@@ -823,6 +824,9 @@ route("DELETE", "/me", async ({ me, body }) => {
                            WHERE lm.member_id = ${me.id} AND lm.role = 'owner' LIMIT 1`;
   if (owns) return err(`You own "${owns.name}". Delete that lab in Lab settings first (or download its backup and then delete it).`);
   await sql`DELETE FROM pi_activities WHERE owner_id = ${me.id}`;
+  await sql`DELETE FROM tenure_logs WHERE owner_id = ${me.id}`;
+  await sql`DELETE FROM tenure_reports WHERE owner_id = ${me.id}`;
+  await setSetting(tkey(me.id), {});
   await sql`DELETE FROM ai_jobs WHERE owner_id = ${me.id}`;
   await sql`DELETE FROM access_grants WHERE email = ${me.email}`;
   await sql`DELETE FROM lab_members WHERE member_id = ${me.id}`;
@@ -1010,10 +1014,14 @@ route("GET", "/pi-activities/summary", async ({ me }) => {
   return json({ byYear, labStats: { mentees: mentees.n, approvedProtocols: approved.n } });
 }, { lab: false });
 
+// Dossier areas: every entry sits under Teaching, Research or Service.
+const AREAS = ["teaching", "research", "service"];
+const defaultArea = (c) => (["teaching", "mentoring"].includes(c) ? "teaching" : ["service", "outreach"].includes(c) ? "service" : "research");
 const piValues = (b) => {
   if (!PI_CATEGORIES.includes(b.category)) throw new HttpError(400, "Pick a category");
   if (!b.title?.trim()) throw new HttpError(400, "Title is required");
   return {
+    area: AREAS.includes(b.area) ? b.area : defaultArea(b.category),
     category: b.category, title: b.title.trim(), details: clean(b.details), role: clean(b.role),
     start_date: clean(b.start_date), end_date: clean(b.end_date), amount: num(b.amount),
     status: clean(b.status), link: clean(b.link),
@@ -1024,8 +1032,8 @@ route("POST", "/pi-activities", async ({ me, body }) => {
   requirePerm(me, "tenure");
   const v = piValues(body);
   const [a] = await sql`
-    INSERT INTO pi_activities (owner_id, category, title, details, role, start_date, end_date, amount, status, link)
-    VALUES (${me.id}, ${v.category}, ${v.title}, ${v.details}, ${v.role}, ${v.start_date}, ${v.end_date},
+    INSERT INTO pi_activities (owner_id, area, category, title, details, role, start_date, end_date, amount, status, link)
+    VALUES (${me.id}, ${v.area}, ${v.category}, ${v.title}, ${v.details}, ${v.role}, ${v.start_date}, ${v.end_date},
             ${v.amount}, ${v.status}, ${v.link})
     RETURNING *`;
   return json(a, 201);
@@ -1035,7 +1043,7 @@ route("PUT", "/pi-activities/:id", async ({ me, body, params }) => {
   requirePerm(me, "tenure");
   const v = piValues(body);
   const [a] = await sql`
-    UPDATE pi_activities SET category = ${v.category}, title = ${v.title}, details = ${v.details}, role = ${v.role},
+    UPDATE pi_activities SET area = ${v.area}, category = ${v.category}, title = ${v.title}, details = ${v.details}, role = ${v.role},
       start_date = ${v.start_date}, end_date = ${v.end_date}, amount = ${v.amount}, status = ${v.status},
       link = ${v.link}, updated_at = NOW()
     WHERE id = ${params.id} AND owner_id = ${me.id} RETURNING *`;
@@ -1052,8 +1060,8 @@ route("POST", "/pi-activities/bulk", async ({ me, body }) => {
     let v;
     try { v = piValues(it); } catch { continue; }
     await sql`
-      INSERT INTO pi_activities (owner_id, category, title, details, role, start_date, end_date, amount, status, link)
-      VALUES (${me.id}, ${v.category}, ${v.title}, ${v.details}, ${v.role}, ${v.start_date}, ${v.end_date}, ${v.amount}, ${v.status}, ${v.link})`;
+      INSERT INTO pi_activities (owner_id, area, category, title, details, role, start_date, end_date, amount, status, link)
+      VALUES (${me.id}, ${v.area}, ${v.category}, ${v.title}, ${v.details}, ${v.role}, ${v.start_date}, ${v.end_date}, ${v.amount}, ${v.status}, ${v.link})`;
     added++;
   }
   return json({ added });
@@ -1061,9 +1069,13 @@ route("POST", "/pi-activities/bulk", async ({ me, body }) => {
 
 // Lab's monthly AI allowance (shared by tenure import and protocol drafting).
 async function checkAiLimit(me) {
-  const [lab] = await sql`SELECT ai_monthly_limit FROM labs WHERE id = ${me.lab_id}`;
-  if (lab.ai_monthly_limit == null) return null;
-  const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM ai_jobs WHERE lab_id = ${me.lab_id} AND created_at >= date_trunc('month', NOW())`;
+  const labId = me.lab_id || (await homeLab(me.id));
+  if (!labId) return null;
+  const [lab] = await sql`SELECT ai_monthly_limit FROM labs WHERE id = ${labId}`;
+  if (!lab || lab.ai_monthly_limit == null) return null;
+  const [{ n }] = await sql`SELECT (
+      (SELECT COUNT(*) FROM ai_jobs WHERE lab_id = ${labId} AND created_at >= date_trunc('month', NOW()))
+    + (SELECT COUNT(*) FROM tenure_reports WHERE lab_id = ${labId} AND use_ai AND created_at >= date_trunc('month', NOW())))::int AS n`;
   return n >= lab.ai_monthly_limit
     ? err(`Your lab has used its ${lab.ai_monthly_limit} AI requests for this month. They reset on the 1st, or ask the platform admin for more.`, 429)
     : null;
@@ -1140,6 +1152,186 @@ route("GET", "/tenure-ai/jobs/:id", async ({ me, params }) => {
     job.status = "error"; job.error = "The assistant never started. Please try again.";
   }
   return json(job);
+}, { lab: false });
+
+
+// --- daily logs, reminders and reports (private to each faculty member) ---
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const todayIn = (tz) => { try { return localParts(new Date(), tz).day; } catch { return new Date().toISOString().slice(0, 10); } };
+
+route("GET", "/tenure/settings", async ({ me }) => {
+  requirePerm(me, "tenure");
+  const s = await tenureSettings(me.id);
+  return json({ ...s, last_reminder: undefined, email: s.email || me.email, email_channel: await emailChannel(me.id), today: todayIn(s.timezone) });
+}, { lab: false });
+route("PUT", "/tenure/settings", async ({ me, body }) => {
+  requirePerm(me, "tenure");
+  const cur = await tenureSettings(me.id);
+  const next = { ...cur };
+  if ("reminder" in body) next.reminder = !!body.reminder;
+  if ("weekly" in body) next.weekly = !!body.weekly;
+  if ("monthly" in body) next.monthly = !!body.monthly;
+  if ("reminder_time" in body) {
+    if (!/^([01]\d|2[0-3]):00$/.test(String(body.reminder_time))) return err("Choose a reminder time on the hour");
+    next.reminder_time = body.reminder_time;
+  }
+  if ("reminder_days" in body) next.reminder_days = [...new Set((Array.isArray(body.reminder_days) ? body.reminder_days : []).map(Number).filter((d) => d >= 0 && d <= 6))].sort();
+  if ("timezone" in body) {
+    try { new Intl.DateTimeFormat("en-US", { timeZone: String(body.timezone) }); next.timezone = String(body.timezone); } catch { return err("Unknown time zone"); }
+  }
+  if ("email" in body) {
+    const e = String(body.email || "").trim().toLowerCase();
+    if (e && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return err("Enter a valid email address");
+    next.email = e || null;
+  }
+  if ("guidelines" in body) next.guidelines = String(body.guidelines || "").slice(0, 60000);
+  await setSetting(tkey(me.id), next);
+  return json({ ok: true });
+}, { lab: false });
+
+route("GET", "/tenure/logs", async ({ me, query }) => {
+  requirePerm(me, "tenure");
+  const before = DAY_RE.test(query.get("before") || "") ? query.get("before") : null;
+  const rows = await sql`
+    SELECT l.id, l.log_date::text AS log_date, l.body, l.ai_job_id, l.added_count, l.created_at, l.updated_at, j.status AS ai_status
+    FROM tenure_logs l LEFT JOIN ai_jobs j ON j.id = l.ai_job_id
+    WHERE l.owner_id = ${me.id} AND (${before}::date IS NULL OR l.log_date < ${before})
+    ORDER BY l.log_date DESC, l.id DESC LIMIT 60`;
+  const [stats] = await sql`
+    SELECT COUNT(DISTINCT log_date)::int AS days_logged,
+      COUNT(DISTINCT log_date) FILTER (WHERE log_date >= CURRENT_DATE - 6)::int AS last7,
+      COUNT(DISTINCT log_date) FILTER (WHERE log_date >= CURRENT_DATE - 29)::int AS last30
+    FROM tenure_logs WHERE owner_id = ${me.id}`;
+  return json({ logs: rows, stats });
+}, { lab: false });
+
+async function startLogAi(me, log, req) {
+  const limited = await checkAiLimit(me);
+  if (limited) return null;
+  const s = await tenureSettings(me.id);
+  const [job] = await sql`INSERT INTO ai_jobs (owner_id, lab_id, kind, source_name) VALUES (${me.id}, ${me.lab_id || (await homeLab(me.id))}, 'log', ${`Daily log ${String(log.log_date).slice(0, 10)}`}) RETURNING id`;
+  await aiInputs().setJSON(String(job.id), { text: log.body, date: String(log.log_date instanceof Date ? log.log_date.toISOString() : log.log_date).slice(0, 10), log_id: log.id, context: s.guidelines ? s.guidelines.slice(0, 3000) : "" });
+  await sql`UPDATE tenure_logs SET ai_job_id = ${job.id} WHERE id = ${log.id}`;
+  if (!(await startAiJob(req, job.id))) return null;
+  return job.id;
+}
+route("POST", "/tenure/logs", async ({ me, body, req }) => {
+  requirePerm(me, "tenure");
+  const text = String(body.body || "").trim();
+  if (!text) return err("Write what you did first");
+  if (text.length > 20000) return err("That's a very long log; please split it into a few entries");
+  const s = await tenureSettings(me.id);
+  const day = DAY_RE.test(body.log_date || "") ? body.log_date : todayIn(s.timezone);
+  const [log] = await sql`INSERT INTO tenure_logs (owner_id, log_date, body) VALUES (${me.id}, ${day}, ${text}) RETURNING *`;
+  let job = null;
+  if (body.sort !== false) job = await startLogAi(me, log, req);
+  return json({ ...log, ai_job_id: job }, 201);
+}, { lab: false });
+route("PUT", "/tenure/logs/:id", async ({ me, params, body }) => {
+  requirePerm(me, "tenure");
+  const text = String(body.body || "").trim();
+  if (!text) return err("A log can't be empty");
+  const day = DAY_RE.test(body.log_date || "") ? body.log_date : null;
+  const [log] = await sql`UPDATE tenure_logs SET body = ${text.slice(0, 20000)}, log_date = COALESCE(${day}::date, log_date), updated_at = NOW()
+                          WHERE id = ${params.id} AND owner_id = ${me.id} RETURNING *`;
+  if (!log) notFound();
+  return json(log);
+}, { lab: false });
+route("DELETE", "/tenure/logs/:id", async ({ me, params }) => {
+  requirePerm(me, "tenure");
+  const [log] = await sql`DELETE FROM tenure_logs WHERE id = ${params.id} AND owner_id = ${me.id} RETURNING id`;
+  if (!log) notFound();
+  return json({ ok: true });
+}, { lab: false });
+// Ask the AI (again) to sort a log into record entries.
+route("POST", "/tenure/logs/:id/sort", async ({ me, params, req }) => {
+  requirePerm(me, "tenure");
+  const [log] = await sql`SELECT * FROM tenure_logs WHERE id = ${params.id} AND owner_id = ${me.id}`;
+  if (!log) notFound();
+  const limited = await checkAiLimit(me);
+  if (limited) return limited;
+  const job = await startLogAi(me, log, req);
+  if (!job) return err("Couldn't start the AI assistant. Try again in a minute.", 502);
+  return json({ ai_job_id: job }, 202);
+}, { lab: false });
+route("GET", "/tenure/logs/:id/suggestions", async ({ me, params }) => {
+  requirePerm(me, "tenure");
+  const [row] = await sql`SELECT l.id, l.added_count, j.status, j.result, j.error, j.created_at FROM tenure_logs l
+                          LEFT JOIN ai_jobs j ON j.id = l.ai_job_id AND j.owner_id = ${me.id}
+                          WHERE l.id = ${params.id} AND l.owner_id = ${me.id}`;
+  if (!row) notFound();
+  if (row.status === "pending" && Date.now() - new Date(row.created_at).getTime() > 5 * 60 * 1000) { row.status = "error"; row.error = "The assistant never started. Please try again."; }
+  return json(row);
+}, { lab: false });
+route("POST", "/tenure/logs/:id/accept", async ({ me, params, body }) => {
+  requirePerm(me, "tenure");
+  const [log] = await sql`SELECT id FROM tenure_logs WHERE id = ${params.id} AND owner_id = ${me.id}`;
+  if (!log) notFound();
+  const items = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
+  let added = 0;
+  for (const it of items) {
+    let v;
+    try { v = piValues(it); } catch { continue; }
+    await sql`INSERT INTO pi_activities (owner_id, area, category, title, details, role, start_date, end_date, amount, status, link)
+      VALUES (${me.id}, ${v.area}, ${v.category}, ${v.title}, ${v.details}, ${v.role}, ${v.start_date}, ${v.end_date}, ${v.amount}, ${v.status}, ${v.link})`;
+    added++;
+  }
+  await sql`UPDATE tenure_logs SET added_count = added_count + ${added} WHERE id = ${log.id}`;
+  return json({ added });
+}, { lab: false });
+
+// Reports
+route("GET", "/tenure/reports", async ({ me }) => {
+  requirePerm(me, "tenure");
+  return json(await sql`SELECT id, kind, period_start::text AS period_start, period_end::text AS period_end, title, status, use_ai, automatic, emailed_at, email_error, created_at
+                        FROM tenure_reports WHERE owner_id = ${me.id} ORDER BY created_at DESC LIMIT 200`);
+}, { lab: false });
+route("GET", "/tenure/reports/:id", async ({ me, params }) => {
+  requirePerm(me, "tenure");
+  const [r] = await sql`SELECT *, period_start::text AS period_start, period_end::text AS period_end FROM tenure_reports WHERE id = ${params.id} AND owner_id = ${me.id}`;
+  if (!r) notFound();
+  if (r.status === "pending" && Date.now() - new Date(r.created_at).getTime() > 5 * 60 * 1000) { r.status = "error"; r.error = "The report never started. Please try again."; }
+  return json(r);
+}, { lab: false });
+route("POST", "/tenure/reports", async ({ me, body, req }) => {
+  requirePerm(me, "tenure");
+  const kind = ["weekly", "monthly", "annual", "dossier", "custom"].includes(body.kind) ? body.kind : "custom";
+  if (!DAY_RE.test(body.period_start || "") || !DAY_RE.test(body.period_end || "") || body.period_start > body.period_end) return err("Choose a valid date range");
+  const useAi = body.use_ai !== false;
+  if (useAi) { const limited = await checkAiLimit(me); if (limited) return limited; }
+  const title = String(body.title || "").trim().slice(0, 150) || KIND_TITLE[kind];
+  const [r] = await sql`INSERT INTO tenure_reports (owner_id, lab_id, kind, period_start, period_end, title, instructions, use_ai, send_email)
+    VALUES (${me.id}, ${me.lab_id || (await homeLab(me.id))}, ${kind}, ${body.period_start}, ${body.period_end}, ${title},
+            ${clean(String(body.instructions || "").slice(0, 4000))}, ${useAi}, ${!!body.send_email}) RETURNING id`;
+  if (!(await triggerTenureWork(new URL(req.url).origin, { reportId: r.id }))) return err("Couldn't start the report. Try again in a minute.", 502);
+  return json({ id: r.id }, 202);
+}, { lab: false });
+route("PUT", "/tenure/reports/:id", async ({ me, params, body }) => {
+  requirePerm(me, "tenure");
+  const [r] = await sql`UPDATE tenure_reports SET content = ${String(body.content ?? "").slice(0, 400000)},
+      title = COALESCE(${body.title ? String(body.title).slice(0, 150) : null}, title)
+    WHERE id = ${params.id} AND owner_id = ${me.id} AND status = 'done' RETURNING id`;
+  if (!r) notFound();
+  return json({ ok: true });
+}, { lab: false });
+route("POST", "/tenure/reports/:id/email", async ({ me, params, req }) => {
+  requirePerm(me, "tenure");
+  const [r] = await sql`SELECT * FROM tenure_reports WHERE id = ${params.id} AND owner_id = ${me.id} AND status = 'done'`;
+  if (!r) notFound();
+  const s = await tenureSettings(me.id);
+  const url = `${new URL(req.url).origin}/tenure/reports/${r.id}`;
+  try {
+    await emailMember(me.id, s.email || me.email, { subject: r.title, text: `${r.content}\n\nOpen in the lab app: ${url}`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:640px;margin:auto;color:#1d2b26">${mdToHtml(r.content)}<p><a href="${url}">Open in the lab app</a></p></div>` });
+  } catch (e) { return err(e.message); }
+  await sql`UPDATE tenure_reports SET emailed_at = NOW(), email_error = NULL WHERE id = ${r.id}`;
+  return json({ ok: true });
+}, { lab: false });
+route("DELETE", "/tenure/reports/:id", async ({ me, params }) => {
+  requirePerm(me, "tenure");
+  const [r] = await sql`DELETE FROM tenure_reports WHERE id = ${params.id} AND owner_id = ${me.id} RETURNING id`;
+  if (!r) notFound();
+  return json({ ok: true });
 }, { lab: false });
 
 route("DELETE", "/pi-activities/:id", async ({ me, params }) => {

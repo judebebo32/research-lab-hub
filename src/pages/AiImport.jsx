@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, isoDate } from "../api.js";
 import { Modal, ErrorMsg } from "../ui.jsx";
-import { CATS } from "./Tenure.jsx";
+import { AREAS, areaOf, CATS } from "./Tenure.jsx";
 
 const toBase64 = (file) => new Promise((resolve, reject) => {
   const r = new FileReader();
@@ -132,13 +132,16 @@ export default function AiImport({ onClose, onAdded }) {
           </div>
           <div className="table-wrap ai-table">
             <table>
-              <thead><tr><th></th><th>Type</th><th>Entry</th><th>Role</th><th>Date</th><th>Status</th><th>$</th></tr></thead>
+              <thead><tr><th></th><th>Area / type</th><th>Entry</th><th>Role</th><th>Date</th><th>Status</th><th>$</th></tr></thead>
               <tbody>
                 {shown.map((x) => (
                   <tr key={x._id} className={x._on ? "" : "off"}>
                     <td><input type="checkbox" checked={x._on} onChange={(e) => upd(x._id, { _on: e.target.checked })} /></td>
                     <td>
-                      <select value={x.category} onChange={(e) => upd(x._id, { category: e.target.value })}>
+                      <select value={areaOf(x)} onChange={(e) => upd(x._id, { area: e.target.value })} aria-label="Dossier area">
+                        {Object.entries(AREAS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                      </select>
+                      <select value={x.category} onChange={(e) => upd(x._id, { category: e.target.value, area: undefined })}>
                         {Object.entries(CATS).map(([k, v]) => <option key={k} value={k}>{v.one}</option>)}
                       </select>
                       {x.duplicate && <div className="badge st-warn">Already in record?</div>}

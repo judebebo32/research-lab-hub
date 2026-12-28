@@ -27,8 +27,16 @@ export const api = {
   del: (p, b) => request("DELETE", p, b),
 };
 
-export const fmtDate = (d) =>
-  d ? new Date(d).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "—";
+// Calendar dates (from DATE columns: "2026-03-01" or "2026-03-01T00:00:00.000Z") are shown as that day everywhere,
+// not shifted a day earlier in time zones west of UTC.
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}(T00:00:00(\.000)?Z)?$/;
+export const fmtDate = (d) => {
+  if (!d) return "—";
+  const s = String(d);
+  if (DATE_ONLY.test(s)) return new Date(s.slice(0, 10) + "T12:00:00Z").toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+  return new Date(d).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+};
+export const yearOfDate = (d) => (DATE_ONLY.test(String(d || "")) ? Number(String(d).slice(0, 4)) : new Date(d).getFullYear());
 export const fmtDateTime = (d) =>
   d ? new Date(d).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—";
 export const isoDate = (d) => (d ? String(d).slice(0, 10) : "");
@@ -90,6 +98,7 @@ export const ACTION_LABELS = {
   meeting_cancelled: "cancelled meeting",
   google_mail_connected: "connected",
   google_mail_disconnected: "disconnected",
+  ai_log_started: "sorted a daily log",
   student_file_deleted: "deleted lab file",
   channel_created: "created channel",
   announcement_sent: "sent announcement",

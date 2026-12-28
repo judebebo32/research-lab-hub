@@ -21,6 +21,7 @@ import Landing from "./pages/Landing.jsx";
 import StudentFiles from "./pages/StudentFiles.jsx";
 import Messages from "./pages/Messages.jsx";
 import Scheduling from "./pages/Scheduling.jsx";
+import { DailyLog, Reports, TenureSettings } from "./pages/TenureLog.jsx";
 import MeetPublic from "./pages/MeetPublic.jsx";
 import { InstallButton } from "./install.jsx";
 
@@ -76,6 +77,24 @@ export default function App() {
   }, [authUser, loadMe]);
 
   useEffect(() => setMenuOpen(false), [location.pathname]);
+
+  // On phones, tables become stacked cards; each cell gets its column name as a label (data-label),
+  // so no column is hidden off the right edge of the screen.
+  useEffect(() => {
+    const label = () => {
+      for (const table of document.querySelectorAll(".table-wrap table")) {
+        const heads = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+        if (!heads.length) continue;
+        for (const tr of table.querySelectorAll("tbody tr")) {
+          [...tr.children].forEach((td, i) => { if (heads[i] && td.dataset.label !== heads[i]) td.dataset.label = heads[i]; });
+        }
+      }
+    };
+    label();
+    const obs = new MutationObserver(label);
+    obs.observe(document.body, { childList: true, subtree: true });
+    return () => obs.disconnect();
+  }, []);
 
   // Unread message count for the sidebar badge (and the app icon on phones that support it).
   const [unread, setUnread] = useState(0);
@@ -151,7 +170,7 @@ export default function App() {
   return (
     <MeContext.Provider value={{ me, reloadMe: loadMe, switchLab }}>
       <div className="shell">
-        <header className="topbar">
+        <header className={`topbar ${me.labs.length > 1 ? "has-switch" : ""}`}>
           <button className="menu-btn ghost" aria-label="Menu" onClick={() => setMenuOpen((o) => !o)}>☰</button>
           <div className="brand">
             <span className="logo" aria-hidden>⚗</span>
@@ -205,6 +224,10 @@ export default function App() {
             <Route path="/profile" element={<Profile />} />
             <Route path="/privacy" element={<Privacy />} />
             {me.has_tenure && <Route path="/tenure" element={<Tenure />} />}
+            {me.has_tenure && <Route path="/tenure/log" element={<DailyLog />} />}
+            {me.has_tenure && <Route path="/tenure/reports" element={<Reports />} />}
+            {me.has_tenure && <Route path="/tenure/reports/:id" element={<Reports />} />}
+            {me.has_tenure && <Route path="/tenure/settings" element={<TenureSettings />} />}
             {me.is_platform_admin && <Route path="/platform" element={<Platform />} />}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

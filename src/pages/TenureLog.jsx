@@ -304,6 +304,115 @@ function ReportView({ id }) {
   );
 }
 
+
+// ---------- weekly online check ----------
+const FIELD_LABEL = { area: "Area", category: "Type", title: "Title", details: "Details", role: "Role", start_date: "Date", end_date: "End", status: "Status", link: "Link", amount: "Amount" };
+const showVal = (f, v) => (v == null || v === "" ? "—" : f === "area" ? AREAS[v]?.label || v : f === "category" ? CATS[v]?.one || v : f === "amount" ? `$${Number(v).toLocaleString()}` : String(v));
+
+export function Updates() {
+  const { data, error, reload } = useApi("/tenure/updates");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [msg, setMsg] = useState("");
+  const timer = useRef();
+  const running = data?.last_check && ["pending", "running"].includes(data.last_check.status);
+  useEffect(() => { if (running) timer.current = setTimeout(reload, 4000); return () => clearTimeout(timer.current); }, [running, data, reload]);
+  const run = async () => { setBusy(true); setErr(""); try { await api.post("/tenure/updates/run"); reload(); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
+  const act = async (id, path, body, ok) => { setErr(""); try { await api.post(`/tenure/suggestions/${id}/${path}`, body); setMsg(ok); reload(); } catch (e) { setErr(e.message); } };
+  const sg = data?.suggestions || [];
+  const groups = [["new", "New items found online"], ["correction", "Corrections to your record"], ["issue", "Issues found by the AI review"]];
+  const sum = data?.last_check?.summary;
+  return (
+    <>
+      <PageHead title="Tenure & promotion" sub="Every week the app checks publication databases and your watched pages, and two AI reviewers check your record for mistakes. Nothing changes until you approve it." />
+      <TenureTabs />
+      {!data ? <ErrorMsg error={error} /> || <Loading /> : (
+        <>
+          <div className="card check-card">
+            <div className="row between">
+              <div>
+                <strong>Weekly online check</strong>
+                <div className="small muted">
+                  {running ? "Checking now… (about 1–2 minutes)" : data.last_check ? `Last checked ${fmtDateTime(data.last_check.finished_at || data.last_check.created_at)}${data.last_check.automatic ? " (automatic)" : ""}` : "Not run yet"}
+                  {data.online_check ? " · runs every Monday at 5 AM" : " · weekly check is off"}
+                </div>
+              </div>
+              <button className="small" onClick={run} disabled={busy || running || !data.configured}>{running ? "Checking…" : "Check now"}</button>
+            </div>
+            {!data.configured && <p className="small notice">Add your ORCID iD and any news pages to watch in <Link to="/tenure/settings">Settings</Link> to turn this on.</p>}
+            {data.last_check?.status === "error" && <p className="small error">{data.last_check.error}</p>}
+            {sum && data.last_check.status === "done" && (
+              <div className="small muted check-sum">
+                {sum.metrics && <span className="metric"><b>{sum.metrics.citations?.toLocaleString()}</b> citations · h-index <b>{sum.metrics.h_index}</b> · i10 <b>{sum.metrics.i10_index}</b> (OpenAlex)</span>}
+                <span>Sources: {Object.entries(sum.sources || {}).filter(([k]) => k !== "note").map(([k, v]) => `${k} ${typeof v === "number" ? `(${v})` : `– ${v}`}`).join(" · ") || "none"}</span>
+                {sum.dropped_by_verifier > 0 && <span>The verifier rejected {sum.dropped_by_verifier} proposal{sum.dropped_by_verifier === 1 ? "" : "s"} it couldn't confirm.</span>}
+              </div>
+            )}
+          </div>
+          <ErrorMsg error={err} />
+          {msg && <p className="ok">{msg}</p>}
+          {!sg.length ? <Empty>{data.last_check ? "Your record is up to date. Nothing waiting for review." : "Run the first check to compare your record with what's online."}</Empty> : groups.map(([kind, label]) => {
+            const list = sg.filter((x) => x.kind === kind);
+            if (!list.length) return null;
+            return (
+              <div key={kind}>
+                <h3 className="section-title">{label} ({list.length})</h3>
+                {list.map((x) => <SuggestionCard key={x.id} s={x} onAct={act} />)}
+              </div>
+            );
+          })}
+        </>
+      )}
+    </>
+  );
+}
+
+function SuggestionCard({ s, onAct }) {
+  const [item, setItem] = useState(s.item);
+  const e = s.entry;
+  return (
+    <div className={`card sugg-card ${s.severity ? `sev-${s.severity}` : ""}`}>
+      <div className="small muted sugg-meta">
+        {s.severity && <span className={`badge sev ${s.severity}`}>{s.severity}</span>}
+        {s.source}{s.source_url && <> · <a href={s.source_url} target="_blank" rel="noopener noreferrer">source</a></>}
+      </div>
+      <p className="sugg-reason">{s.reason}</p>
+      {s.kind === "new" && item && (
+        <div className="form compact-form">
+          <div className="row">
+            <select value={item.area} onChange={(ev) => setItem({ ...item, area: ev.target.value })} aria-label="Area">{Object.entries(AREAS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select>
+            <select value={item.category} onChange={(ev) => setItem({ ...item, category: ev.target.value })} aria-label="Type">{Object.entries(CATS).map(([k, v]) => <option key={k} value={k}>{v.one}</option>)}</select>
+            <input type="date" value={item.start_date || ""} onChange={(ev) => setItem({ ...item, start_date: ev.target.value })} aria-label="Date" />
+          </div>
+          <textarea rows={3} value={item.title} onChange={(ev) => setItem({ ...item, title: ev.target.value })} aria-label="Title" />
+          {item.details && <div className="small muted">{item.details}</div>}
+        </div>
+      )}
+      {s.kind !== "new" && e && (
+        <div className="sugg-entry">
+          <div className="small"><span className={`badge area-${e.area}`}>{AREAS[e.area]?.label}</span> <strong>{e.title}</strong></div>
+          {s.patch && (
+            <table className="diff">
+              <tbody>
+                {Object.entries(s.patch).map(([f, v]) => (
+                  <tr key={f}><th>{FIELD_LABEL[f] || f}</th><td className="was">{showVal(f, e[f])}</td><td>→</td><td className="now">{showVal(f, v)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+      <div className="row end">
+        <button className="ghost small" onClick={() => onAct(s.id, "dismiss", {}, "Dismissed. It won't be suggested again.")}>Dismiss</button>
+        {s.kind === "issue" && !s.patch && <button className="ghost small danger" onClick={() => confirm("Delete this entry from your record?") && onAct(s.id, "accept", { delete_entry: true }, "Entry deleted.")}>Delete entry</button>}
+        {s.kind === "issue" && !s.patch && <Link className="btn ghost small" to="/tenure">Edit in record</Link>}
+        {s.kind === "issue" && !s.patch ? <button className="small" onClick={() => onAct(s.id, "accept", {}, "Marked as handled.")}>Mark handled</button>
+          : <button className="small" onClick={() => onAct(s.id, "accept", s.kind === "new" ? { item } : {}, s.kind === "new" ? "Added to your record." : "Record updated.")}>{s.kind === "new" ? "Add to record" : "Apply fix"}</button>}
+      </div>
+    </div>
+  );
+}
+
 // ---------- settings ----------
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export function TenureSettings() {
@@ -318,7 +427,9 @@ export function TenureSettings() {
     setErr("");
     try {
       await api.put("/tenure/settings", { reminder: f.reminder, reminder_time: f.reminder_time, reminder_days: f.reminder_days, timezone: f.timezone,
-        weekly: f.weekly, monthly: f.monthly, email: f.email, guidelines: f.guidelines || "", preset: f.preset || "" });
+        weekly: f.weekly, monthly: f.monthly, email: f.email, guidelines: f.guidelines || "", preset: f.preset || "",
+        online_check: !!f.online_check, orcid: f.orcid || "", institution: f.institution || "", name_variants: f.name_variants || "",
+        watch_urls: Array.isArray(f.watch_urls) ? f.watch_urls : String(f.watch_urls || "").split(/\s+/).filter(Boolean) });
       setMsg("Saved."); reload();
     } catch (e) { setErr(e.message); }
   };
@@ -362,6 +473,19 @@ export function TenureSettings() {
         <label className="check"><input type="checkbox" checked={f.weekly} onChange={(e) => set("weekly", e.target.checked)} /> Weekly report every Monday at 7 AM (last week's work)</label>
         <label className="check"><input type="checkbox" checked={f.monthly} onChange={(e) => set("monthly", e.target.checked)} /> Monthly report on the 1st at 7 AM (last month's work)</label>
         <p className="small muted">Written by AI as Teaching, Research and Service, saved under Reports and emailed to you.</p>
+      </div>
+      <div className="card form">
+        <h3>Weekly online check</h3>
+        <label className="check"><input type="checkbox" checked={!!f.online_check} onChange={(e) => set("online_check", e.target.checked)} /> Every Monday, check publication databases and the pages below, and have the AI review my record for mistakes</label>
+        <div className="grid-form">
+          <label>ORCID iD<input value={f.orcid || ""} onChange={(e) => set("orcid", e.target.value)} placeholder="0000-0000-0000-0000" inputMode="text" /></label>
+          <label>Institution<input value={f.institution || ""} onChange={(e) => set("institution", e.target.value)} placeholder="e.g. Bucknell University" /></label>
+        </div>
+        <label>Other ways your name is written (optional)<input value={f.name_variants || ""} onChange={(e) => set("name_variants", e.target.value)} placeholder="e.g. J. A. Okolie, Jude Okolie" /></label>
+        <label>Pages to watch for talks, awards and news (one per line, up to 8)
+          <textarea rows={3} value={Array.isArray(f.watch_urls) ? f.watch_urls.join("\n") : f.watch_urls || ""} onChange={(e) => set("watch_urls", e.target.value)} placeholder={"https://judeokolie.com/news\nhttps://www.bucknell.edu/news"} />
+        </label>
+        <p className="small muted">Publications come from ORCID, OpenAlex and Crossref, matched by your ORCID iD so people with similar names are never mixed in. Everything found is a suggestion under <Link to="/tenure/updates">Updates</Link>; nothing changes until you approve it.</p>
       </div>
       <div className="card form">
         <h3>Tenure guidelines the AI follows</h3>

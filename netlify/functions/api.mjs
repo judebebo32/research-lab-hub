@@ -7,7 +7,8 @@ import { exportAll, getSetting, setSetting, patchSetting, DRIVE_SCOPE, exchangeC
   createFolder, triggerBackgroundBackup, internalSecret, labName } from "../../lib/backup.mjs";
 import { aiInputs } from "../../lib/tenureAi.mjs";
 import { PRESETS, guidelinesFor } from "../../lib/tenurePresets.mjs";
-import { tenureSettings, tkey, DEFAULT_SETTINGS, emailChannel, emailMember, triggerTenureWork, KIND_TITLE, homeLab, localParts, mdToHtml } from "../../lib/tenureLog.mjs";
+import { ORCID_RE } from "../../lib/tenureOnline.mjs";
+import { tenureSettings, tkey, aiRoomLeft, DEFAULT_SETTINGS, emailChannel, emailMember, triggerTenureWork, KIND_TITLE, homeLab, localParts, mdToHtml } from "../../lib/tenureLog.mjs";
 
 const db = getDatabase();
 const sql = db.sql;
@@ -827,6 +828,8 @@ route("DELETE", "/me", async ({ me, body }) => {
   await sql`DELETE FROM pi_activities WHERE owner_id = ${me.id}`;
   await sql`DELETE FROM tenure_logs WHERE owner_id = ${me.id}`;
   await sql`DELETE FROM tenure_reports WHERE owner_id = ${me.id}`;
+  await sql`DELETE FROM tenure_suggestions WHERE owner_id = ${me.id}`;
+  await sql`DELETE FROM tenure_checks WHERE owner_id = ${me.id}`;
   await setSetting(tkey(me.id), {});
   await sql`DELETE FROM ai_jobs WHERE owner_id = ${me.id}`;
   await sql`DELETE FROM access_grants WHERE email = ${me.email}`;
@@ -1076,7 +1079,8 @@ async function checkAiLimit(me) {
   if (!lab || lab.ai_monthly_limit == null) return null;
   const [{ n }] = await sql`SELECT (
       (SELECT COUNT(*) FROM ai_jobs WHERE lab_id = ${labId} AND created_at >= date_trunc('month', NOW()))
-    + (SELECT COUNT(*) FROM tenure_reports WHERE lab_id = ${labId} AND use_ai AND created_at >= date_trunc('month', NOW())))::int AS n`;
+    + (SELECT COUNT(*) FROM tenure_reports WHERE lab_id = ${labId} AND use_ai AND created_at >= date_trunc('month', NOW()))
+    + (SELECT COUNT(*) FROM tenure_checks WHERE lab_id = ${labId} AND created_at >= date_trunc('month', NOW())))::int AS n`;
   return n >= lab.ai_monthly_limit
     ? err(`Your lab has used its ${lab.ai_monthly_limit} AI requests for this month. They reset on the 1st, or ask the platform admin for more.`, 429)
     : null;
@@ -1158,6 +1162,7 @@ route("GET", "/tenure-ai/jobs/:id", async ({ me, params }) => {
 
 // --- daily logs, reminders and reports (private to each faculty member) ---
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const isoDay = (d) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10));
 const todayIn = (tz) => { try { return localParts(new Date(), tz).day; } catch { return new Date().toISOString().slice(0, 10); } };
 
 route("GET", "/tenure/settings", async ({ me }) => {
@@ -1188,6 +1193,21 @@ route("PUT", "/tenure/settings", async ({ me, body }) => {
   }
   if ("guidelines" in body) next.guidelines = String(body.guidelines || "").slice(0, 60000);
   if ("preset" in body) next.preset = PRESETS[body.preset] ? body.preset : "";
+  if ("online_check" in body) next.online_check = !!body.online_check;
+  if ("orcid" in body) {
+    const o = String(body.orcid || "").trim().replace(/^https?:\/\/orcid\.org\//i, "").toUpperCase();
+    if (o && !ORCID_RE.test(o)) return err("That doesn't look like an ORCID iD (format 0000-0000-0000-0000)");
+    next.orcid = o;
+  }
+  if ("name_variants" in body) next.name_variants = String(body.name_variants || "").slice(0, 300);
+  if ("institution" in body) next.institution = String(body.institution || "").slice(0, 200);
+  if ("watch_urls" in body) {
+    const urls = (Array.isArray(body.watch_urls) ? body.watch_urls : String(body.watch_urls || "").split(/\s+/)).map((x) => String(x).trim()).filter(Boolean);
+    const bad = urls.find((x) => !/^https:\/\/[^\s/]+\.[^\s]+$/i.test(x));
+    if (bad) return err(`Not a web address: ${bad}`);
+    if (urls.length > 8) return err("Up to 8 pages can be watched");
+    next.watch_urls = urls;
+  }
   await setSetting(tkey(me.id), next);
   return json({ ok: true });
 }, { lab: false });
@@ -1281,6 +1301,71 @@ route("POST", "/tenure/logs/:id/accept", async ({ me, params, body }) => {
   }
   await sql`UPDATE tenure_logs SET added_count = added_count + ${added} WHERE id = ${log.id}`;
   return json({ added });
+}, { lab: false });
+
+
+// Weekly online check: suggestions from scholarly databases, watched pages and the AI reviewers.
+route("GET", "/tenure/updates", async ({ me }) => {
+  requirePerm(me, "tenure");
+  const [last] = await sql`SELECT id, status, automatic, summary, error, created_at, finished_at FROM tenure_checks WHERE owner_id = ${me.id} ORDER BY created_at DESC LIMIT 1`;
+  const suggestions = await sql`
+    SELECT s.id, s.kind, s.activity_id, s.item, s.patch, s.reason, s.severity, s.source, s.source_url, s.created_at,
+      CASE WHEN a.id IS NULL THEN NULL ELSE json_build_object('id', a.id, 'area', a.area, 'category', a.category, 'title', a.title, 'details', a.details,
+        'role', a.role, 'start_date', a.start_date::text, 'end_date', a.end_date::text, 'status', a.status, 'link', a.link, 'amount', a.amount) END AS entry
+    FROM tenure_suggestions s LEFT JOIN pi_activities a ON a.id = s.activity_id
+    WHERE s.owner_id = ${me.id} AND s.status = 'open' ORDER BY CASE s.kind WHEN 'new' THEN 0 WHEN 'correction' THEN 1 ELSE 2 END,
+      CASE s.severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, s.id`;
+  const s = await tenureSettings(me.id);
+  return json({ last_check: last || null, suggestions, configured: !!(s.orcid || (s.watch_urls || []).length), online_check: s.online_check });
+}, { lab: false });
+route("POST", "/tenure/updates/run", async ({ me, req }) => {
+  requirePerm(me, "tenure");
+  const s = await tenureSettings(me.id);
+  if (!s.orcid && !(s.watch_urls || []).length) return err("Add your ORCID iD (and any pages to watch) in Settings first");
+  const [running] = await sql`SELECT id FROM tenure_checks WHERE owner_id = ${me.id} AND status IN ('pending', 'running') AND created_at > NOW() - INTERVAL '15 minutes'`;
+  if (running) return json({ id: running.id }, 202);
+  const lab = me.lab_id || (await homeLab(me.id));
+  if (!(await aiRoomLeft(lab))) return err("Your lab has used its AI requests for this month. They reset on the 1st.", 429);
+  const [c] = await sql`INSERT INTO tenure_checks (owner_id, lab_id) VALUES (${me.id}, ${lab}) RETURNING id`;
+  if (!(await triggerTenureWork(new URL(req.url).origin, { checkId: c.id }))) return err("Couldn't start the check. Try again in a minute.", 502);
+  return json({ id: c.id }, 202);
+}, { lab: false });
+async function ownSuggestion(me, id) {
+  const [s] = await sql`SELECT * FROM tenure_suggestions WHERE id = ${id} AND owner_id = ${me.id} AND status = 'open'`;
+  if (!s) notFound();
+  return s;
+}
+route("POST", "/tenure/suggestions/:id/accept", async ({ me, params, body }) => {
+  requirePerm(me, "tenure");
+  const sg = await ownSuggestion(me, params.id);
+  if (sg.kind === "new") {
+    const v = piValues({ ...sg.item, ...(body.item || {}) });
+    const [a] = await sql`INSERT INTO pi_activities (owner_id, area, category, title, details, role, start_date, end_date, amount, status, link)
+      VALUES (${me.id}, ${v.area}, ${v.category}, ${v.title}, ${v.details}, ${v.role}, ${v.start_date}, ${v.end_date}, ${v.amount}, ${v.status}, ${v.link}) RETURNING id`;
+    await sql`UPDATE tenure_suggestions SET status = 'accepted', resolved_at = NOW(), activity_id = ${a.id} WHERE id = ${sg.id}`;
+    return json({ ok: true, activity_id: a.id });
+  }
+  const [e] = await sql`SELECT *, start_date::text AS start_date, end_date::text AS end_date FROM pi_activities WHERE id = ${sg.activity_id} AND owner_id = ${me.id}`;
+  if (!e) { await sql`UPDATE tenure_suggestions SET status = 'dismissed', resolved_at = NOW() WHERE id = ${sg.id}`; return err("That entry no longer exists"); }
+  if (body.delete_entry && sg.kind === "issue") {
+    await sql`DELETE FROM pi_activities WHERE id = ${e.id} AND owner_id = ${me.id}`;
+    return json({ ok: true, deleted: true });
+  }
+  const patch = sg.patch || {};
+  if (Object.keys(patch).length) {
+    const v = piValues({ ...e, ...patch });
+    await sql`UPDATE pi_activities SET area = ${v.area}, category = ${v.category}, title = ${v.title}, details = ${v.details}, role = ${v.role},
+      start_date = ${v.start_date}, end_date = ${v.end_date}, amount = ${v.amount}, status = ${v.status}, link = ${v.link}, updated_at = NOW()
+      WHERE id = ${e.id} AND owner_id = ${me.id}`;
+  }
+  await sql`UPDATE tenure_suggestions SET status = 'accepted', resolved_at = NOW() WHERE id = ${sg.id}`;
+  return json({ ok: true });
+}, { lab: false });
+route("POST", "/tenure/suggestions/:id/dismiss", async ({ me, params }) => {
+  requirePerm(me, "tenure");
+  const sg = await ownSuggestion(me, params.id);
+  await sql`UPDATE tenure_suggestions SET status = 'dismissed', resolved_at = NOW() WHERE id = ${sg.id}`;
+  return json({ ok: true });
 }, { lab: false });
 
 // Reports

@@ -5,6 +5,15 @@ export default class Anthropic {
         { category: "teaching", title: "Guest lecture on hydrogen storage, CHEG 470", details: "42 students", role: "instructor", date: "", status: "completed", amount: 0 },
         { category: "service", title: "Reviewer, Fuel (Elsevier)", details: "", role: "reviewer", date: "2026-12-20", status: "completed", amount: 0 },
         { category: "nonsense", title: "drop", details: "", role: "", date: "", status: "", amount: 0 }] } }] }) };
+    if (req.tools?.[0]?.name === "record_news_items") return { finalMessage: async () => ({ stop_reason: "tool_use", usage: {}, content: [{ type: "tool_use", name: "record_news_items", input: { items: [
+      { area: "research", category: "award", title: "2026 ACS CES Award for Incorporating Sustainability into Chemical Education", date: "2026-08", details: "American Chemical Society", evidence: "Dr. Okolie received the 2026 ACS CES Award", source_url: "" },
+      { area: "research", category: "presentation", title: "Invited talk at a seminar by someone else", date: "2026", details: "", evidence: "Prof. Smith spoke", source_url: "" }] } }] }) };
+    if (req.tools?.[0]?.name === "record_issues") { const rec = JSON.parse(req.messages[0].content.split("<record>")[1].split("</record>")[0]); const dup = rec.filter((e) => /Hydrothermal/i.test(e.title)); return { finalMessage: async () => ({ stop_reason: "tool_use", usage: {}, content: [{ type: "tool_use", name: "record_issues", input: { issues: [
+      ...(dup.length > 1 ? [{ activity_id: dup[1].id, problem: "Duplicate of another entry for the same paper.", severity: "high", fix: {} }] : []),
+      { activity_id: rec[0].id, problem: "Reviewing for a journal is service, not teaching.", severity: "medium", fix: { area: "service", bogus: 1 } },
+      { activity_id: 999999, problem: "nonexistent", severity: "low", fix: {} }] } }] }) }; }
+    if (req.tools?.[0]?.name === "record_verdicts") { const props = JSON.parse(req.messages[0].content.split("<proposals>")[1].split("</proposals>")[0]); return { finalMessage: async () => ({ stop_reason: "tool_use", usage: {}, content: [{ type: "tool_use", name: "record_verdicts", input: { verdicts:
+      props.map((p) => ({ id: p.id, keep: !/someone else/.test(JSON.stringify(p.proposed_new_entry || "")), note: "ok" })) } }] }) }; }
     if (!req.tools) return { finalMessage: async () => ({ stop_reason: "end_turn", usage: {}, content: [{ type: "text", text: "# Weekly report\n\n## Teaching\n- Guest lecture (AI-written)" }] }) };
 if (req.tools?.[0]?.name === "record_protocol") return { finalMessage: async () => ({
     stop_reason: "tool_use", usage: {},

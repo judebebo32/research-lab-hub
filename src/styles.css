@@ -621,3 +621,22 @@ textarea.mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size
 .preset-box { background: #faf9f5; border: 1px solid var(--line); border-radius: 10px; padding: .6rem .9rem; }
 .preset-box summary { cursor: pointer; font-weight: 600; }
 .preset-box .pre { max-height: 360px; overflow: auto; margin-top: .6rem; }
+/* weekly online check */
+.check-card .check-sum { display: flex; flex-direction: column; gap: .2rem; margin-top: .6rem; }
+.check-card .metric { color: var(--ink); }
+.sugg-card { margin-bottom: .7rem; }
+.sugg-card.sev-high { border-left: 4px solid var(--bad); }
+.sugg-card.sev-medium { border-left: 4px solid #e2b25a; }
+.sugg-meta { display: flex; gap: .5rem; align-items: center; }
+.sugg-reason { margin: .35rem 0 .6rem; }
+.badge.sev.high { background: #fbe3e1; color: #9b2c22; }
+.badge.sev.medium { background: #fbf0d9; color: #7a4f12; }
+.badge.sev.low { background: #eef0ee; color: #4b5651; }
+.compact-form { gap: .45rem; margin-bottom: .6rem; }
+.compact-form .row select, .compact-form .row input { width: auto; flex: 1 1 120px; }
+.sugg-entry { background: #faf9f5; border-radius: 8px; padding: .55rem .7rem; margin-bottom: .6rem; }
+table.diff { width: auto; margin-top: .4rem; font-size: .88rem; }
+table.diff th { text-align: left; color: var(--muted); font-weight: 600; padding: .15rem .6rem .15rem 0; border: 0; background: none; }
+table.diff td { padding: .15rem .4rem; border: 0; overflow-wrap: anywhere; }
+table.diff .was { color: var(--muted); text-decoration: line-through; }
+table.diff .now { color: var(--accent); font-weight: 600; }

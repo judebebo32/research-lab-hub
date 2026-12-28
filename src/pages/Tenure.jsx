@@ -13,9 +13,12 @@ export const AREAS = {
 export const areaOf = (a) => a.area || (["teaching", "mentoring"].includes(a.category) ? "teaching" : ["service", "outreach"].includes(a.category) ? "service" : "research");
 
 export function TenureTabs() {
+  const { data } = useApi("/tenure/updates");
+  const n = data?.suggestions?.length || 0;
   return (
     <nav className="subtabs" aria-label="Tenure & promotion">
       <NavLink to="/tenure" end>Record</NavLink>
+      <NavLink to="/tenure/updates">Updates{n > 0 && <span className="nav-badge">{n}</span>}</NavLink>
       <NavLink to="/tenure/log">Daily log</NavLink>
       <NavLink to="/tenure/reports">Reports</NavLink>
       <NavLink to="/tenure/settings">Settings</NavLink>

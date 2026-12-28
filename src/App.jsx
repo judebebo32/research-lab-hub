@@ -21,7 +21,7 @@ import Landing from "./pages/Landing.jsx";
 import StudentFiles from "./pages/StudentFiles.jsx";
 import Messages from "./pages/Messages.jsx";
 import Scheduling from "./pages/Scheduling.jsx";
-import { DailyLog, Reports, TenureSettings } from "./pages/TenureLog.jsx";
+import { DailyLog, Reports, TenureSettings, Updates } from "./pages/TenureLog.jsx";
 import MeetPublic from "./pages/MeetPublic.jsx";
 import { InstallButton } from "./install.jsx";
 
@@ -225,6 +225,7 @@ export default function App() {
             <Route path="/privacy" element={<Privacy />} />
             {me.has_tenure && <Route path="/tenure" element={<Tenure />} />}
             {me.has_tenure && <Route path="/tenure/log" element={<DailyLog />} />}
+            {me.has_tenure && <Route path="/tenure/updates" element={<Updates />} />}
             {me.has_tenure && <Route path="/tenure/reports" element={<Reports />} />}
             {me.has_tenure && <Route path="/tenure/reports/:id" element={<Reports />} />}
             {me.has_tenure && <Route path="/tenure/settings" element={<TenureSettings />} />}

@@ -109,3 +109,12 @@ If this statement changes in a way that affects how your data is handled, lab ow
 Privacy questions, data requests or security concerns: **judebebo32@gmail.com**. To report a security vulnerability, please see [SECURITY.md](https://github.com/judebebo32/research-lab-hub/blob/main/SECURITY.md).
 
 *Research Lab Hub is provided free of charge and "as is", without warranties. This statement describes how the platform operates; it is not legal advice. Institutions with specific compliance requirements should review it with their own counsel, or run their own copy.*
+
+## Weekly online check (tenure)
+
+If a faculty member turns it on and enters their ORCID iD or pages to watch, the app checks once a week (Mondays, 5 AM their time, or when they press "Check now"):
+
+- **What is sent out:** only the ORCID iD, to the public APIs of ORCID, OpenAlex and Crossref, and plain page requests to the pages they listed. No record content is sent to these services.
+- **AI review:** the faculty member's own record and the public results are sent to the AI model (through Netlify AI Gateway) so that an auditor can flag mistakes and a verifier can double-check every proposal. They are not used to train models.
+- **Nothing changes by itself:** results are stored as suggestions visible only to that faculty member. Entries change only when they press "Add to record", "Apply fix" or "Delete entry". Dismissed suggestions are not shown again.
+- Checks and suggestions are deleted with the account.

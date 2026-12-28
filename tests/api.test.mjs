@@ -279,7 +279,7 @@ r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" i
   r = await call(ST3, "DELETE", `/student-files/${fid}`, undefined, L); ok(r.s === 404 || r.s === 403, "other student can't delete");
   await call(PI, "POST", `/platform/labs/${LAB1}/limits`, { storage_limit_mb: 1, ai_monthly_limit: 5 });
   r = await call(ST, "POST", "/folders/u-st/files", { filename: "big.raw", content_type: "application/octet-stream", size: 2 * 1024 * 1024 }, L); ok(r.s === 413, "student files count toward lab storage");
-  await call(PI, "POST", `/platform/labs/${LAB1}/limits`, { storage_limit_mb: 2048, ai_monthly_limit: 5 });
+  await call(PI, "POST", `/platform/labs/${LAB1}/limits`, { storage_limit_mb: 2048, ai_monthly_limit: 1000 });
   r = await call(ST, "DELETE", `/student-files/${fid}`, undefined, L); ok(r.s === 200, "student removes own fresh upload");
 }
 // --- messages ---
@@ -493,6 +493,71 @@ r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" i
   res = await tl.hourlyTick("https://app.example", new Date("2027-01-04T12:02:00Z")); ok((await myReports()).length === before, "weekly reports can be turned off");
   res = await tl.hourlyTick("https://app.example", new Date("2027-01-04T23:05:00Z")); ok(!mails.length, "reminders can be turned off");
   r = await call(PI, "GET", "/tenure/reports", undefined, L); ok(r.j.length >= 4, "report history");
+
+  // --- weekly online check with AI auditor + verifier ---
+  {
+    const on = await import(ROOT + "/lib/tenureOnline.mjs");
+    const inner = globalThis.fetch;
+    const W1 = { doi: "https://doi.org/10.1016/j.fuel.2026.131552", title: "Hydrothermal liquefaction of food waste for biocrude", publication_year: 2026, publication_date: "2026-03-01", type: "article",
+      primary_location: { source: { display_name: "Fuel" } }, biblio: { volume: "368", first_page: "131552" }, authorships: [{ author: { display_name: "Jude A. Okolie" } }], cited_by_count: 7 };
+    const W2 = { doi: "https://doi.org/10.1016/j.biombioe.2025.1", title: "Machine learning for biochar yield prediction from pyrolysis data", publication_year: 2025, publication_date: "2025-06-10", type: "article",
+      primary_location: { source: { display_name: "Biomass and Bioenergy" } }, biblio: {}, authorships: [{ author: { display_name: "A. Student" } }, { author: { display_name: "Jude A. Okolie" } }], cited_by_count: 3 };
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.startsWith("https://api.openalex.org/works")) return Response.json({ results: [W1, W2], meta: { next_cursor: null } });
+      if (u.startsWith("https://api.openalex.org/authors")) return Response.json({ works_count: 60, cited_by_count: 2400, summary_stats: { h_index: 27, i10_index: 50 } });
+      if (u.startsWith("https://api.crossref.org/")) return Response.json({ message: { items: [{ DOI: "10.1016/j.biombioe.2025.1", title: ["Machine learning for biochar yield prediction from pyrolysis data"], issued: { "date-parts": [[2025, 6]] }, "container-title": ["Biomass and Bioenergy"], volume: "190", author: [{ given: "A.", family: "Student" }] }] } });
+      if (u.startsWith("https://pub.orcid.org/")) return Response.json({ group: [{ "work-summary": [{ title: { title: { value: "Ancient paper" } }, "publication-date": { year: { value: "1975" } }, "external-ids": { "external-id": [] } }] }] });
+      if (u.startsWith("https://news.example.edu/")) return new Response("<html><body><h1>News</h1><p>Dr. Okolie received the 2026 ACS CES Award for Incorporating Sustainability into Chemical Education.</p><p>Prof. Smith spoke at a seminar.</p></body></html>");
+      return inner(url, init);
+    };
+    r = await call(PI, "POST", "/tenure/updates/run", {}, L); ok(r.s === 400, "check needs an ORCID iD or watched pages first");
+    r = await call(PI, "PUT", "/tenure/settings", { orcid: "1234" }, L); ok(r.s === 400, "bad ORCID rejected");
+    r = await call(PI, "PUT", "/tenure/settings", { watch_urls: "http://insecure.example" }, L); ok(r.s === 400, "watched pages must be https");
+    r = await call(PI, "PUT", "/tenure/settings", { orcid: "https://orcid.org/0000-0001-7506-551x", watch_urls: "https://news.example.edu/okolie", institution: "Bucknell University", name_variants: "J. A. Okolie" }, L);
+    ok(r.s === 200, "ORCID and watched pages saved");
+    r = await call(PI, "GET", "/tenure/settings", undefined, L); ok(r.j.orcid === "0000-0001-7506-551X" && r.j.online_check === true, "ORCID normalised; weekly check on by default");
+    // Existing record: the Fuel paper without DOI, still "under review", wrong year; plus a duplicate of it
+    await call(PI, "POST", "/pi-activities", { area: "research", category: "publication", title: "Okolie J.A. et al. Hydrothermal liquefaction of food waste for biocrude", status: "under review", start_date: "2025-01-01" }, L);
+    await call(PI, "POST", "/pi-activities", { area: "research", category: "publication", title: "Hydrothermal liquefaction of food waste for biocrude (Fuel)", status: "published" }, L);
+    r = await call(PI, "POST", "/tenure/updates/run", {}, L); ok(r.s === 202 && started.at(-1).checkId === r.j.id, "check started in the background"); const cid = r.j.id;
+    await on.runCheck(cid);
+    r = await call(PI, "GET", "/tenure/updates", undefined, L);
+    const sg = r.j.suggestions, sum = r.j.last_check.summary;
+    ok(r.j.last_check.status === "done" && sum.metrics.h_index === 27 && sum.sources.OpenAlex === 2, "check done with citation metrics");
+    const nw = sg.filter((x) => x.kind === "new");
+    ok(nw.some((x) => x.item.link === "https://doi.org/10.1016/j.biombioe.2025.1" && x.item.title.includes("(2025)") && x.item.area === "research"), "new publication found by ORCID (not in record)");
+    ok(!nw.some((x) => /Ancient/.test(x.item.title)), "very old / dateless items ignored");
+    ok(nw.some((x) => /ACS CES Award/.test(x.item.title) && /news\.example\.edu/.test(x.source)), "award found on a watched page");
+    ok(!nw.some((x) => /someone else/.test(x.item.title)), "verifier dropped an item about another person");
+    const fix = sg.find((x) => x.kind === "correction");
+    ok(fix && fix.patch.link === "https://doi.org/10.1016/j.fuel.2026.131552" && fix.patch.start_date === "2026-03-01" && fix.patch.status === "published", "correction: DOI, year and status from the databases");
+    ok(sg.some((x) => x.kind === "issue" && /Duplicate/.test(x.reason) && x.severity === "high"), "AI auditor flags the duplicate");
+    ok(!sg.some((x) => x.kind === "issue" && x.reason === "nonexistent"), "issues about unknown entries ignored");
+    ok(sum.dropped_by_verifier >= 1, "verifier dropped at least one proposal");
+    r = await call(CO, "GET", "/tenure/updates", undefined, L); ok(r.s === 403 || !(r.j.suggestions || []).length, "updates are private");
+    // Accept / dismiss
+    r = await call(PI, "POST", `/tenure/suggestions/${fix.id}/accept`, {}, L); ok(r.s === 200, "correction accepted");
+    r = await call(PI, "GET", "/pi-activities", undefined, L);
+    const fixed = r.j.find((a) => a.id === fix.activity_id);
+    ok(fixed.link === "https://doi.org/10.1016/j.fuel.2026.131552" && String(fixed.start_date).slice(0, 4) === "2026" && fixed.status === "published", "record updated");
+    const pub = nw.find((x) => x.item.link?.includes("biombioe"));
+    r = await call(PI, "POST", `/tenure/suggestions/${pub.id}/accept`, {}, L); ok(r.s === 200 && r.j.activity_id, "new publication added");
+    const award = nw.find((x) => /ACS CES/.test(x.item.title));
+    r = await call(PI, "POST", `/tenure/suggestions/${award.id}/dismiss`, {}, L); ok(r.s === 200, "suggestion dismissed");
+    const dup = sg.find((x) => x.kind === "issue" && /Duplicate/.test(x.reason));
+    r = await call(PI, "POST", `/tenure/suggestions/${dup.id}/accept`, { delete_entry: true }, L); ok(r.j.deleted, "duplicate entry deleted from the issue");
+    // Run again: nothing already handled comes back
+    r = await call(PI, "POST", "/tenure/updates/run", {}, L); await on.runCheck(r.j.id);
+    r = await call(PI, "GET", "/tenure/updates", undefined, L);
+    ok(!r.j.suggestions.some((x) => /ACS CES/.test(x.item?.title || "")) && !r.j.suggestions.some((x) => x.item?.link?.includes("biombioe")) && !r.j.suggestions.some((x) => x.kind === "correction"), "dismissed or accepted items are not suggested again");
+    // Weekly automatic check Monday 5 AM New York (10:00 UTC)
+    started.length = 0;
+    const res2 = await tl.hourlyTick("https://app.example", new Date("2027-01-11T10:02:00Z"));
+    ok(res2.checks >= 1 && started.some((x) => x.checkId), "weekly online check starts Monday morning");
+    const res3 = await tl.hourlyTick("https://app.example", new Date("2027-01-11T10:40:00Z")); ok(!res3.checks, "only one check per week");
+    globalThis.fetch = inner;
+  }
   r = await call(PI, "DELETE", `/tenure/logs/${lid}`, undefined, L); ok(r.s === 200, "log deleted");
   await bk.setSetting(`gmail:${LAB1}:u-pi`, {});
   globalThis.fetch = prevFetch;

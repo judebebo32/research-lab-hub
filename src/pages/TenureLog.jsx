@@ -297,6 +297,7 @@ function ReportView({ id }) {
                 <button onClick={() => act(async () => { await api.put(`/tenure/reports/${id}`, { content: text }); setEditing(false); }, "Saved.")}>Save</button></div>
             </div>
           ) : <article className="card report-doc" dangerouslySetInnerHTML={{ __html: html }} />}
+          {!editing && <DraftReview id={id} onChanged={reload} />}
           <p className="fine no-print">{data.use_ai ? "Written by AI from your record and logs. Check every detail before you submit it." : "Compiled from your record and logs."} Created {fmtDateTime(data.created_at)}.</p>
         </>
       )}
@@ -413,6 +414,179 @@ function SuggestionCard({ s, onAct }) {
   );
 }
 
+
+// ---------- AI reviewer ----------
+const RATING = {
+  superior: ["Superior", "good"], reasonable: ["Reasonable", "mid"], needs_work: ["Needs work", "bad"], not_enough_evidence: ["Not enough evidence", "na"],
+};
+function usePoll(path) {
+  const api_ = useApi(path);
+  const timer = useRef();
+  const running = api_.data?.last_run && ["pending", "running"].includes(api_.data.last_run.status);
+  useEffect(() => { if (running) timer.current = setTimeout(api_.reload, 4000); return () => clearTimeout(timer.current); }, [running, api_.data, api_.reload]);
+  return { ...api_, running };
+}
+
+export function Review() {
+  const { data, error, reload, running } = usePoll("/tenure/review");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [msg, setMsg] = useState("");
+  const run = async () => { setBusy(true); setErr(""); setMsg(""); try { await api.post("/tenure/review/run"); reload(); } catch (e) { setErr(e.message); } finally { setBusy(false); } };
+  const act = async (id, path, body, ok) => { setErr(""); try { await api.post(`/tenure/suggestions/${id}/${path}`, body); setMsg(ok); reload(); } catch (e) { setErr(e.message); } };
+  const rv = data?.review?.summary;
+  const prompts = data?.prompts || [];
+  return (
+    <>
+      <PageHead title="Tenure & promotion" sub="An AI reviewer reads your record the way a tenure committee would, against your guidelines, and tells you what to strengthen. It asks for missing evidence and suggests clearer entries; nothing changes until you approve it." />
+      <TenureTabs />
+      {!data ? (error ? <ErrorMsg error={error} /> : <Loading />) : (
+        <>
+          <div className="card check-card">
+            <div className="row between">
+              <div>
+                <strong>Committee-style review</strong>
+                <div className="small muted">
+                  {running ? "Reviewing your record… (1–2 minutes)" : data.review ? `Last review ${fmtDateTime(data.review.finished_at)}${data.review.automatic ? " (automatic)" : ""}` : "No review yet"}
+                  {data.ai_review ? " · runs on the 1st of every month" : ""}
+                </div>
+              </div>
+              <button className="small" onClick={run} disabled={busy || running || !data.entries}>{running ? "Reviewing…" : data.review ? "Review again" : "Review my record"}</button>
+            </div>
+            {!data.entries && <p className="small notice">Add entries to your <Link to="/tenure">record</Link> (or import your CV) first.</p>}
+            {!data.career_stage && data.entries > 0 && <p className="small muted">Tip: add your career stage (e.g. "Assistant Professor since 2023, dossier due 2028") in <Link to="/tenure/settings">Settings</Link> so the review is pitched at the right point.</p>}
+            {data.last_run?.status === "error" && <p className="small error">{data.last_run.error}</p>}
+          </div>
+          <ErrorMsg error={err} />
+          {msg && <p className="ok">{msg}</p>}
+          {rv && (
+            <>
+              <div className="card">
+                <h3>Overall</h3>
+                <p>{rv.overall}</p>
+                {rv.priorities?.length > 0 && <>
+                  <h4>Do these first</h4>
+                  <ol className="priorities">{rv.priorities.map((x, i) => <li key={i}>{x}</li>)}</ol>
+                </>}
+              </div>
+              <div className="area-grid">
+                {Object.keys(AREAS).map((a) => {
+                  const x = rv.areas?.[a] || {};
+                  const [label, tone] = RATING[x.rating] || RATING.not_enough_evidence;
+                  return (
+                    <div key={a} className={`card area-card area-${a}`}>
+                      <div className="row between"><strong>{AREAS[a].label}</strong><span className={`badge rating ${tone}`}>{label}</span></div>
+                      <p className="small">{x.summary}</p>
+                      {x.strengths?.length > 0 && <><div className="small strong">Strengths</div><ul className="small tight">{x.strengths.map((t, i) => <li key={i}>{t}</li>)}</ul></>}
+                      {x.gaps?.length > 0 && <><div className="small strong">Gaps</div><ul className="small tight">{x.gaps.map((t, i) => <li key={i}>{t}</li>)}</ul></>}
+                    </div>
+                  );
+                })}
+              </div>
+              {rv.dropped_by_verifier > 0 && <p className="fine">A second AI check removed {rv.dropped_by_verifier} suggested edit{rv.dropped_by_verifier === 1 ? "" : "s"} that would have added facts not in your record.</p>}
+            </>
+          )}
+          {data.review && (
+            <>
+              <h3 className="section-title">To do from the review ({prompts.length}){data.answered > 0 && <span className="small muted"> · {data.answered} done</span>}</h3>
+              {!prompts.length ? <Empty>All done. Run the review again after you've added more to your record.</Empty>
+                : prompts.map((x) => x.kind === "question" ? <QuestionCard key={x.id} s={x} onAct={act} /> : <EditCard key={x.id} s={x} onAct={act} />)}
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function QuestionCard({ s, onAct }) {
+  const [answer, setAnswer] = useState("");
+  return (
+    <div className={`card sugg-card sev-${s.severity || "medium"}`}>
+      <div className="small muted sugg-meta">
+        {s.severity && <span className={`badge sev ${s.severity}`}>{s.severity}</span>}
+        {s.area && <span className={`badge area-${s.area}`}>{AREAS[s.area]?.label}</span>}
+        <span>Question</span>
+      </div>
+      <p className="sugg-reason"><strong>{s.item?.question}</strong></p>
+      <p className="small muted">{s.reason}</p>
+      {s.entry && <div className="small sugg-entry">About: <strong>{s.entry.title}</strong></div>}
+      <textarea rows={2} value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" aria-label="Your answer" />
+      <p className="fine">{s.entry ? "Your answer is added to this entry's details." : "Your answer is saved as today's daily log, and the AI sorts it into your record."}</p>
+      <div className="row end">
+        <button className="ghost small" onClick={() => onAct(s.id, "dismiss", {}, "Dismissed.")}>Not relevant</button>
+        <button className="small" disabled={!answer.trim()} onClick={() => onAct(s.id, "accept", { answer }, s.entry ? "Added to the entry." : "Saved. The AI is adding it to your record.")}>Save answer</button>
+      </div>
+    </div>
+  );
+}
+
+function EditCard({ s, onAct }) {
+  const [patch, setPatch] = useState(s.patch || {});
+  const e = s.entry || {};
+  return (
+    <div className={`card sugg-card sev-${s.severity || "medium"}`}>
+      <div className="small muted sugg-meta">
+        {s.severity && <span className={`badge sev ${s.severity}`}>{s.severity}</span>}
+        <span className={`badge area-${e.area}`}>{AREAS[e.area]?.label}</span><span>Suggested edit</span>
+      </div>
+      <p className="sugg-reason">{s.reason}</p>
+      <div className="sugg-entry">
+        <div className="small"><strong>{e.title}</strong></div>
+        {Object.keys(s.patch || {}).map((f) => (
+          <div key={f} className="edit-field">
+            <div className="small muted">{FIELD_LABEL[f] || f}: <span className="was">{showVal(f, e[f])}</span></div>
+            {["title", "details", "role"].includes(f)
+              ? <textarea rows={f === "details" ? 3 : 2} value={patch[f] ?? ""} onChange={(ev) => setPatch({ ...patch, [f]: ev.target.value })} aria-label={FIELD_LABEL[f]} />
+              : <div className="now">→ {showVal(f, patch[f])}</div>}
+          </div>
+        ))}
+      </div>
+      <div className="row end">
+        <button className="ghost small" onClick={() => onAct(s.id, "dismiss", {}, "Dismissed.")}>Dismiss</button>
+        <button className="small" onClick={() => onAct(s.id, "accept", { patch }, "Entry updated.")}>Apply edit</button>
+      </div>
+    </div>
+  );
+}
+
+function DraftReview({ id, onChanged }) {
+  const { data, reload, running } = usePoll(`/tenure/reports/${id}/review`);
+  const [err, setErr] = useState("");
+  const run = async () => { setErr(""); try { await api.post(`/tenure/reports/${id}/review`); reload(); } catch (e) { setErr(e.message); } };
+  const act = async (sid, path) => { setErr(""); try { await api.post(`/tenure/suggestions/${sid}/${path}`); reload(); if (path === "accept") onChanged(); } catch (e) { setErr(e.message); } };
+  const lr = data?.last_run;
+  const edits = data?.edits || [];
+  return (
+    <div className="card no-print draft-review">
+      <div className="row between">
+        <div><strong>AI reviewer</strong>
+          <div className="small muted">{running ? "Reading your draft… (about a minute)" : lr?.status === "done" ? `Reviewed ${fmtDateTime(lr.finished_at)}` : "Get margin edits from a committee member's point of view."}</div></div>
+        <button className="small" onClick={run} disabled={running}>{running ? "Reviewing…" : lr ? "Review again" : "Review this draft"}</button>
+      </div>
+      <ErrorMsg error={err || (lr?.status === "error" ? lr.error : "")} />
+      {lr?.status === "done" && lr.summary && (
+        <>
+          <p className="small">{lr.summary.overall}</p>
+          {lr.summary.comments?.length > 0 && <ul className="small tight">{lr.summary.comments.map((c, i) => <li key={i}>{c}</li>)}</ul>}
+          {edits.map((x) => (
+            <div key={x.id} className={`sugg-card draft-edit sev-${x.severity || "medium"}`}>
+              <p className="small"><strong>{x.reason}</strong></p>
+              <div className="small was-block">{x.item.find}</div>
+              <div className="small now-block">{x.item.replace || <em>(remove)</em>}</div>
+              <div className="row end">
+                <button className="ghost small" onClick={() => act(x.id, "dismiss")}>Dismiss</button>
+                <button className="small" onClick={() => act(x.id, "accept")}>Apply</button>
+              </div>
+            </div>
+          ))}
+          {!edits.length && <p className="small muted">No edits waiting.</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
 // ---------- settings ----------
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export function TenureSettings() {
@@ -428,7 +602,7 @@ export function TenureSettings() {
     try {
       await api.put("/tenure/settings", { reminder: f.reminder, reminder_time: f.reminder_time, reminder_days: f.reminder_days, timezone: f.timezone,
         weekly: f.weekly, monthly: f.monthly, email: f.email, guidelines: f.guidelines || "", preset: f.preset || "",
-        online_check: !!f.online_check, orcid: f.orcid || "", institution: f.institution || "", name_variants: f.name_variants || "",
+        online_check: !!f.online_check, ai_review: !!f.ai_review, career_stage: f.career_stage || "", orcid: f.orcid || "", institution: f.institution || "", name_variants: f.name_variants || "",
         watch_urls: Array.isArray(f.watch_urls) ? f.watch_urls : String(f.watch_urls || "").split(/\s+/).filter(Boolean) });
       setMsg("Saved."); reload();
     } catch (e) { setErr(e.message); }
@@ -473,6 +647,11 @@ export function TenureSettings() {
         <label className="check"><input type="checkbox" checked={f.weekly} onChange={(e) => set("weekly", e.target.checked)} /> Weekly report every Monday at 7 AM (last week's work)</label>
         <label className="check"><input type="checkbox" checked={f.monthly} onChange={(e) => set("monthly", e.target.checked)} /> Monthly report on the 1st at 7 AM (last month's work)</label>
         <p className="small muted">Written by AI as Teaching, Research and Service, saved under Reports and emailed to you.</p>
+      </div>
+      <div className="card form">
+        <h3>AI reviewer</h3>
+        <label className="check"><input type="checkbox" checked={!!f.ai_review} onChange={(e) => set("ai_review", e.target.checked)} /> Review my record on the 1st of every month, like a tenure committee would</label>
+        <label>Career stage (helps the reviewer pitch its advice)<input value={f.career_stage || ""} onChange={(e) => set("career_stage", e.target.value)} placeholder="e.g. Assistant Professor since Aug 2023; tenure dossier due Jul 2028" /></label>
       </div>
       <div className="card form">
         <h3>Weekly online check</h3>

@@ -12,6 +12,28 @@ export default class Anthropic {
       ...(dup.length > 1 ? [{ activity_id: dup[1].id, problem: "Duplicate of another entry for the same paper.", severity: "high", fix: {} }] : []),
       { activity_id: rec[0].id, problem: "Reviewing for a journal is service, not teaching.", severity: "medium", fix: { area: "service", bogus: 1 } },
       { activity_id: 999999, problem: "nonexistent", severity: "low", fix: {} }] } }] }) }; }
+    if (req.tools?.[0]?.name === "record_verdicts" && req.messages[0].content.includes("<proposed_edits>")) { const props = JSON.parse(req.messages[0].content.split("<proposed_edits>")[1].split("</proposed_edits>")[0]); return { finalMessage: async () => ({ stop_reason: "tool_use", usage: {}, content: [{ type: "tool_use", name: "record_verdicts", input: { verdicts:
+      props.map((p) => ({ id: p.id, keep: !/INVENTED/.test(JSON.stringify(p)) })) } }] }) }; }
+    if (req.tools?.[0]?.name === "record_review") { const rec = JSON.parse(req.messages[0].content.split("<record>")[1].split("</record>")[0]); const t = rec.find((e) => e.area === "teaching") || rec[0]; const r = rec.find((e) => e.area === "research") || rec[0];
+      globalThis.__REVIEW_PROMPT = req.messages[0].content;
+      return { finalMessage: async () => ({ stop_reason: "tool_use", usage: {}, content: [{ type: "tool_use", name: "record_review", input: {
+        overall: "Research is on track for superior; teaching evidence is thin.",
+        areas: { teaching: { rating: "reasonable", summary: "Courses taught, but no evaluations.", strengths: ["Mentoring"], gaps: ["No course evaluation scores"] },
+                 research: { rating: "superior", summary: "Strong publication record.", strengths: ["Fuel paper"], gaps: [] },
+                 service: { rating: "bogus", summary: "Too little to judge." } },
+        priorities: ["Add teaching evaluations", "Document student outcomes"],
+        questions: [{ area: "teaching", activity_id: t.id, question: "What were your course evaluation scores?", why: "Committees weigh evaluations.", priority: "high" },
+                    { area: "service", activity_id: null, question: "Which departmental committees have you served on?", why: "Service is thin.", priority: "medium" },
+                    { area: "teaching", question: "", why: "empty" }],
+        edits: [{ activity_id: r.id, changes: { details: "Corresponding author; work on food-waste valorisation.", nonsense_field: "x" }, why: "State your role", priority: "high" },
+                { activity_id: r.id, changes: { title: "INVENTED award-winning paper with 500 citations" }, why: "sounds better" },
+                { activity_id: 999999, changes: { title: "x" }, why: "missing entry" }] } }] }) }; }
+    if (req.tools?.[0]?.name === "record_draft_edits") { const d = req.messages[0].content.split("<draft>")[1].split("</draft>")[0]; const line = d.split("\n").find((x) => x.startsWith("- ")) || d.slice(0, 20);
+      return { finalMessage: async () => ({ stop_reason: "tool_use", usage: {}, content: [{ type: "tool_use", name: "record_draft_edits", input: {
+        overall: "Lists activity; say what it achieved.", comments: ["Add evaluation evidence"],
+        edits: [{ find: line, replace: line + " (improved)", comment: "State the impact.", priority: "high" },
+                { find: "text that is not in the draft", replace: "x", comment: "no match" },
+                { find: line, replace: "INVENTED claim", comment: "fabricated" }] } }] }) }; }
     if (req.tools?.[0]?.name === "record_verdicts") { const props = JSON.parse(req.messages[0].content.split("<proposals>")[1].split("</proposals>")[0]); return { finalMessage: async () => ({ stop_reason: "tool_use", usage: {}, content: [{ type: "tool_use", name: "record_verdicts", input: { verdicts:
       props.map((p) => ({ id: p.id, keep: !/someone else/.test(JSON.stringify(p.proposed_new_entry || "")), note: "ok" })) } }] }) }; }
     if (!req.tools) return { finalMessage: async () => ({ stop_reason: "end_turn", usage: {}, content: [{ type: "text", text: "# Weekly report\n\n## Teaching\n- Guest lecture (AI-written)" }] }) };

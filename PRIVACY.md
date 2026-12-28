@@ -118,3 +118,7 @@ If a faculty member turns it on and enters their ORCID iD or pages to watch, the
 - **AI review:** the faculty member's own record and the public results are sent to the AI model (through Netlify AI Gateway) so that an auditor can flag mistakes and a verifier can double-check every proposal. They are not used to train models.
 - **Nothing changes by itself:** results are stored as suggestions visible only to that faculty member. Entries change only when they press "Add to record", "Apply fix" or "Delete entry". Dismissed suggestions are not shown again.
 - Checks and suggestions are deleted with the account.
+
+## AI reviewer (tenure)
+
+When a faculty member asks for a review (or leaves the monthly review on, which runs on the 1st at 6 AM their time), their own tenure record, recent daily logs, guidelines and career stage are sent to the AI model through Netlify AI Gateway. For a draft review, the report text is sent as well. The data is not used to train models. A second AI check removes any suggested edit that would add facts not already in the record. Results are visible only to that faculty member, and nothing changes until they apply an edit or save an answer. Reviews are deleted with the account.

@@ -1194,6 +1194,8 @@ route("PUT", "/tenure/settings", async ({ me, body }) => {
   if ("guidelines" in body) next.guidelines = String(body.guidelines || "").slice(0, 60000);
   if ("preset" in body) next.preset = PRESETS[body.preset] ? body.preset : "";
   if ("online_check" in body) next.online_check = !!body.online_check;
+  if ("ai_review" in body) next.ai_review = !!body.ai_review;
+  if ("career_stage" in body) next.career_stage = String(body.career_stage || "").slice(0, 400);
   if ("orcid" in body) {
     const o = String(body.orcid || "").trim().replace(/^https?:\/\/orcid\.org\//i, "").toUpperCase();
     if (o && !ORCID_RE.test(o)) return err("That doesn't look like an ORCID iD (format 0000-0000-0000-0000)");
@@ -1307,13 +1309,13 @@ route("POST", "/tenure/logs/:id/accept", async ({ me, params, body }) => {
 // Weekly online check: suggestions from scholarly databases, watched pages and the AI reviewers.
 route("GET", "/tenure/updates", async ({ me }) => {
   requirePerm(me, "tenure");
-  const [last] = await sql`SELECT id, status, automatic, summary, error, created_at, finished_at FROM tenure_checks WHERE owner_id = ${me.id} ORDER BY created_at DESC LIMIT 1`;
+  const [last] = await sql`SELECT id, status, automatic, summary, error, created_at, finished_at FROM tenure_checks WHERE owner_id = ${me.id} AND kind = 'online' ORDER BY created_at DESC LIMIT 1`;
   const suggestions = await sql`
     SELECT s.id, s.kind, s.activity_id, s.item, s.patch, s.reason, s.severity, s.source, s.source_url, s.created_at,
       CASE WHEN a.id IS NULL THEN NULL ELSE json_build_object('id', a.id, 'area', a.area, 'category', a.category, 'title', a.title, 'details', a.details,
         'role', a.role, 'start_date', a.start_date::text, 'end_date', a.end_date::text, 'status', a.status, 'link', a.link, 'amount', a.amount) END AS entry
     FROM tenure_suggestions s LEFT JOIN pi_activities a ON a.id = s.activity_id
-    WHERE s.owner_id = ${me.id} AND s.status = 'open' ORDER BY CASE s.kind WHEN 'new' THEN 0 WHEN 'correction' THEN 1 ELSE 2 END,
+    WHERE s.owner_id = ${me.id} AND s.status = 'open' AND s.kind IN ('new', 'correction', 'issue') ORDER BY CASE s.kind WHEN 'new' THEN 0 WHEN 'correction' THEN 1 ELSE 2 END,
       CASE s.severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, s.id`;
   const s = await tenureSettings(me.id);
   return json({ last_check: last || null, suggestions, configured: !!(s.orcid || (s.watch_urls || []).length), online_check: s.online_check });
@@ -1322,7 +1324,7 @@ route("POST", "/tenure/updates/run", async ({ me, req }) => {
   requirePerm(me, "tenure");
   const s = await tenureSettings(me.id);
   if (!s.orcid && !(s.watch_urls || []).length) return err("Add your ORCID iD (and any pages to watch) in Settings first");
-  const [running] = await sql`SELECT id FROM tenure_checks WHERE owner_id = ${me.id} AND status IN ('pending', 'running') AND created_at > NOW() - INTERVAL '15 minutes'`;
+  const [running] = await sql`SELECT id FROM tenure_checks WHERE owner_id = ${me.id} AND kind = 'online' AND status IN ('pending', 'running') AND created_at > NOW() - INTERVAL '15 minutes'`;
   if (running) return json({ id: running.id }, 202);
   const lab = me.lab_id || (await homeLab(me.id));
   if (!(await aiRoomLeft(lab))) return err("Your lab has used its AI requests for this month. They reset on the 1st.", 429);
@@ -1335,9 +1337,45 @@ async function ownSuggestion(me, id) {
   if (!s) notFound();
   return s;
 }
-route("POST", "/tenure/suggestions/:id/accept", async ({ me, params, body }) => {
+route("POST", "/tenure/suggestions/:id/accept", async ({ me, params, body, req }) => {
   requirePerm(me, "tenure");
   const sg = await ownSuggestion(me, params.id);
+  const close = () => sql`UPDATE tenure_suggestions SET status = 'accepted', resolved_at = NOW() WHERE id = ${sg.id}`;
+  if (sg.kind === "draft_edit") {
+    const [r] = await sql`SELECT id, content FROM tenure_reports WHERE id = ${sg.report_id} AND owner_id = ${me.id}`;
+    if (!r) notFound();
+    const { find, replace } = sg.item || {};
+    if (!find || !String(r.content || "").includes(find)) {
+      await sql`UPDATE tenure_suggestions SET status = 'dismissed', resolved_at = NOW() WHERE id = ${sg.id}`;
+      return err("That passage has changed since the review, so the edit can't be applied");
+    }
+    const replacement = typeof body.replace === "string" ? body.replace : replace;
+    await sql`UPDATE tenure_reports SET content = ${r.content.replace(find, () => replacement)} WHERE id = ${r.id}`;
+    await close();
+    return json({ ok: true });
+  }
+  if (sg.kind === "question") {
+    const answer = String(body.answer || "").trim();
+    if (!answer) return err("Type your answer first");
+    if (answer.length > 5000) return err("Please keep the answer under 5,000 characters");
+    await sql`UPDATE tenure_suggestions SET answer = ${answer} WHERE id = ${sg.id}`;
+    if (sg.activity_id) {
+      const [e] = await sql`SELECT id, details FROM pi_activities WHERE id = ${sg.activity_id} AND owner_id = ${me.id}`;
+      if (e) {
+        await sql`UPDATE pi_activities SET details = ${[e.details, answer].filter(Boolean).join("\n").slice(0, 8000)}, updated_at = NOW() WHERE id = ${e.id}`;
+        await close();
+        return json({ ok: true, activity_id: e.id });
+      }
+    }
+    // Not about one entry: it becomes today's daily log, which the AI sorts into entries.
+    const s = await tenureSettings(me.id);
+    const day = localParts(new Date(), s.timezone || "America/New_York").day;
+    const text = `${sg.item?.question || ""}\n${answer}`;
+    const [log] = await sql`INSERT INTO tenure_logs (owner_id, log_date, body) VALUES (${me.id}, ${day}, ${text}) RETURNING *`;
+    const job = await startLogAi(me, log, req);
+    await close();
+    return json({ ok: true, log_id: log.id, ai_job_id: job || null });
+  }
   if (sg.kind === "new") {
     const v = piValues({ ...sg.item, ...(body.item || {}) });
     const [a] = await sql`INSERT INTO pi_activities (owner_id, area, category, title, details, role, start_date, end_date, amount, status, link)
@@ -1351,7 +1389,8 @@ route("POST", "/tenure/suggestions/:id/accept", async ({ me, params, body }) => 
     await sql`DELETE FROM pi_activities WHERE id = ${e.id} AND owner_id = ${me.id}`;
     return json({ ok: true, deleted: true });
   }
-  const patch = sg.patch || {};
+  const patch = sg.kind === "edit" && body.patch && typeof body.patch === "object"
+    ? Object.fromEntries(Object.entries(body.patch).filter(([k]) => k in (sg.patch || {}))) : sg.patch || {};
   if (Object.keys(patch).length) {
     const v = piValues({ ...e, ...patch });
     await sql`UPDATE pi_activities SET area = ${v.area}, category = ${v.category}, title = ${v.title}, details = ${v.details}, role = ${v.role},
@@ -1360,6 +1399,58 @@ route("POST", "/tenure/suggestions/:id/accept", async ({ me, params, body }) => 
   }
   await sql`UPDATE tenure_suggestions SET status = 'accepted', resolved_at = NOW() WHERE id = ${sg.id}`;
   return json({ ok: true });
+}, { lab: false });
+// AI reviewer: committee-style review of the record, and of report drafts.
+async function startReview(me, req, kind, reportId = null) {
+  const [running] = await sql`SELECT id FROM tenure_checks WHERE owner_id = ${me.id} AND kind = ${kind} AND status IN ('pending', 'running')
+    AND report_id IS NOT DISTINCT FROM ${reportId} AND created_at > NOW() - INTERVAL '15 minutes'`;
+  if (running) return json({ id: running.id }, 202);
+  const lab = me.lab_id || (await homeLab(me.id));
+  if (!(await aiRoomLeft(lab))) return err("Your lab has used its AI requests for this month. They reset on the 1st.", 429);
+  const [c] = await sql`INSERT INTO tenure_checks (owner_id, lab_id, kind, report_id) VALUES (${me.id}, ${lab}, ${kind}, ${reportId}) RETURNING id`;
+  if (!(await triggerTenureWork(new URL(req.url).origin, { checkId: c.id }))) return err("Couldn't start the reviewer. Try again in a minute.", 502);
+  return json({ id: c.id }, 202);
+}
+route("GET", "/tenure/review", async ({ me }) => {
+  requirePerm(me, "tenure");
+  const [last] = await sql`SELECT id, status, automatic, summary, error, created_at, finished_at FROM tenure_checks
+                           WHERE owner_id = ${me.id} AND kind = 'review' ORDER BY created_at DESC LIMIT 1`;
+  const [done] = await sql`SELECT id, summary, finished_at, automatic FROM tenure_checks WHERE owner_id = ${me.id} AND kind = 'review' AND status = 'done' ORDER BY created_at DESC LIMIT 1`;
+  const prompts = await sql`SELECT s.id, s.kind, s.activity_id, s.report_id, s.item, s.patch, s.reason, s.severity, s.area, s.created_at,
+  CASE WHEN a.id IS NULL THEN NULL ELSE json_build_object('id', a.id, 'area', a.area, 'category', a.category, 'title', a.title, 'details', a.details,
+    'role', a.role, 'start_date', a.start_date::text, 'end_date', a.end_date::text, 'status', a.status, 'link', a.link, 'amount', a.amount) END AS entry
+    FROM tenure_suggestions s LEFT JOIN pi_activities a ON a.id = s.activity_id
+    WHERE s.owner_id = ${me.id} AND s.status = 'open' AND s.kind IN ('question', 'edit')
+    ORDER BY CASE s.severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, s.id`;
+  const [{ answered }] = await sql`SELECT COUNT(*)::int AS answered FROM tenure_suggestions WHERE owner_id = ${me.id} AND kind IN ('question', 'edit') AND status = 'accepted'`;
+  const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM pi_activities WHERE owner_id = ${me.id}`;
+  const s = await tenureSettings(me.id);
+  return json({ last_run: last || null, review: done || null, prompts, answered, entries: n, ai_review: s.ai_review, career_stage: s.career_stage || "" });
+}, { lab: false });
+route("POST", "/tenure/review/run", async ({ me, req }) => {
+  requirePerm(me, "tenure");
+  const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM pi_activities WHERE owner_id = ${me.id}`;
+  if (!n) return err("Add some entries to your record first (or import your CV), then ask for a review");
+  return startReview(me, req, "review");
+}, { lab: false });
+route("GET", "/tenure/reports/:id/review", async ({ me, params }) => {
+  requirePerm(me, "tenure");
+  const [last] = await sql`SELECT id, status, summary, error, created_at, finished_at FROM tenure_checks
+                           WHERE owner_id = ${me.id} AND kind = 'draft' AND report_id = ${params.id} ORDER BY created_at DESC LIMIT 1`;
+  const edits = await sql`SELECT s.id, s.kind, s.activity_id, s.report_id, s.item, s.patch, s.reason, s.severity, s.area, s.created_at,
+  CASE WHEN a.id IS NULL THEN NULL ELSE json_build_object('id', a.id, 'area', a.area, 'category', a.category, 'title', a.title, 'details', a.details,
+    'role', a.role, 'start_date', a.start_date::text, 'end_date', a.end_date::text, 'status', a.status, 'link', a.link, 'amount', a.amount) END AS entry
+    FROM tenure_suggestions s LEFT JOIN pi_activities a ON a.id = s.activity_id
+    WHERE s.owner_id = ${me.id} AND s.status = 'open' AND s.kind = 'draft_edit' AND s.report_id = ${params.id}
+    ORDER BY CASE s.severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, s.id`;
+  return json({ last_run: last || null, edits });
+}, { lab: false });
+route("POST", "/tenure/reports/:id/review", async ({ me, params, req }) => {
+  requirePerm(me, "tenure");
+  const [r] = await sql`SELECT id, status, content FROM tenure_reports WHERE id = ${params.id} AND owner_id = ${me.id}`;
+  if (!r) notFound();
+  if (r.status !== "done" || !String(r.content || "").trim()) return err("Wait until the report is written, then ask for a review");
+  return startReview(me, req, "draft", r.id);
 }, { lab: false });
 route("POST", "/tenure/suggestions/:id/dismiss", async ({ me, params }) => {
   requirePerm(me, "tenure");

@@ -18,6 +18,7 @@ export function TenureTabs() {
   return (
     <nav className="subtabs" aria-label="Tenure & promotion">
       <NavLink to="/tenure" end>Record</NavLink>
+      <NavLink to="/tenure/review">AI review</NavLink>
       <NavLink to="/tenure/updates">Updates{n > 0 && <span className="nav-badge">{n}</span>}</NavLink>
       <NavLink to="/tenure/log">Daily log</NavLink>
       <NavLink to="/tenure/reports">Reports</NavLink>

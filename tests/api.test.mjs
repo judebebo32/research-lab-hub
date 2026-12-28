@@ -558,6 +558,63 @@ r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" i
     const res3 = await tl.hourlyTick("https://app.example", new Date("2027-01-11T10:40:00Z")); ok(!res3.checks, "only one check per week");
     globalThis.fetch = inner;
   }
+
+  // --- AI reviewer: committee-style review of the record and of drafts ---
+  {
+    const on = await import(ROOT + "/lib/tenureOnline.mjs");
+    r = await call(CO, "POST", "/tenure/review/run", {}, L); ok(r.s === 400 || r.s === 403, "review needs a record (or tenure access)");
+    await call(PI, "PUT", "/tenure/settings", { career_stage: "Assistant Professor since Aug 2023; dossier due Jul 2028" }, L);
+    await call(PI, "POST", "/pi-activities", { area: "teaching", category: "teaching", title: "CHEG 470 Sustainable Energy Systems", status: "completed", start_date: "2026-08-24" }, L);
+    r = await call(PI, "POST", "/tenure/review/run", {}, L); ok(r.s === 202 && started.at(-1).checkId === r.j.id, "review started in the background");
+    const rid = r.j.id;
+    r = await call(PI, "POST", "/tenure/review/run", {}, L); ok(r.j.id === rid, "a running review is reused");
+    await on.runCheck(rid);
+    ok(/McGill|superior performance/i.test(globalThis.__REVIEW_PROMPT) && /dossier due Jul 2028/.test(globalThis.__REVIEW_PROMPT), "reviewer judges against the guidelines and career stage");
+    r = await call(PI, "GET", "/tenure/review", undefined, L);
+    const rv = r.j.review.summary;
+    ok(r.j.last_run.status === "done" && rv.areas.research.rating === "superior" && rv.areas.service.rating === "not_enough_evidence", "ratings per area (unknown rating normalised)");
+    ok(rv.priorities.length === 2 && /thin/.test(rv.overall), "overall verdict and priorities");
+    const pr = r.j.prompts;
+    const qs = pr.filter((x) => x.kind === "question"), eds = pr.filter((x) => x.kind === "edit");
+    ok(qs.length === 2, "two questions (empty one ignored)");
+    ok(eds.length === 1 && eds[0].patch.details && !("nonsense_field" in eds[0].patch), "edit kept, unknown field stripped, missing entry ignored");
+    ok(!eds.some((x) => /INVENTED/.test(JSON.stringify(x.patch))) && rv.dropped_by_verifier === 1, "verifier dropped the edit that invented facts");
+    r = await call(PI, "GET", "/tenure/updates", undefined, L); ok(!r.j.suggestions.some((x) => ["question", "edit"].includes(x.kind)), "review prompts stay out of Updates");
+    // answer a question about one entry → added to its details
+    const q1 = qs.find((x) => x.activity_id);
+    r = await call(PI, "POST", `/tenure/suggestions/${q1.id}/accept`, {}, L); ok(r.s === 400, "an answer is required");
+    r = await call(PI, "POST", `/tenure/suggestions/${q1.id}/accept`, { answer: "Mean 4.6/5 (n=31)" }, L); ok(r.s === 200 && r.j.activity_id === q1.activity_id, "answer saved to the entry");
+    r = await call(PI, "GET", "/pi-activities", undefined, L); ok(/4\.6\/5/.test(r.j.find((a) => a.id === q1.activity_id).details), "entry details include the answer");
+    // a question not about an entry → today's daily log, sorted by AI
+    const q2 = qs.find((x) => !x.activity_id);
+    r = await call(PI, "POST", `/tenure/suggestions/${q2.id}/accept`, { answer: "Graduate committee 2024-2026; ABET self-study team." }, L);
+    ok(r.s === 200 && r.j.log_id, "answer becomes a daily log entry");
+    r = await call(PI, "GET", "/tenure/logs", undefined, L); ok(r.j.logs.some((l) => /ABET self-study/.test(l.body)), "log saved");
+    // apply an edit (with the user's own wording)
+    r = await call(PI, "POST", `/tenure/suggestions/${eds[0].id}/accept`, { patch: { details: "Corresponding author.", title: "sneaky" } }, L); ok(r.s === 200, "edit applied");
+    r = await call(PI, "GET", "/pi-activities", undefined, L);
+    const edited = r.j.find((a) => a.id === eds[0].activity_id); ok(edited.details === "Corresponding author." && edited.title !== "sneaky", "edited wording used; fields outside the suggestion ignored");
+    r = await call(PI, "GET", "/tenure/review", undefined, L); ok(r.j.prompts.length === 0 && r.j.answered === 3, "prompts cleared and counted");
+    // draft review
+    r = await call(PI, "POST", "/tenure/reports", { kind: "annual", period_start: "2026-01-01", period_end: "2026-12-31", use_ai: false }, L);
+    const repId = r.j.id;
+    r = await call(PI, "GET", `/tenure/reports/${repId}`, undefined, L);
+    if (r.j.status !== "done") { await tl.runReport(repId); r = await call(PI, "GET", `/tenure/reports/${repId}`, undefined, L); }
+    const before = r.j.content;
+    r = await call(PI, "POST", `/tenure/reports/${repId}/review`, {}, L); ok(r.s === 202, "draft review started");
+    await on.runCheck(r.j.id);
+    r = await call(PI, "GET", `/tenure/reports/${repId}/review`, undefined, L);
+    ok(r.j.last_run.status === "done" && r.j.last_run.summary.comments.length === 1, "draft review with comments");
+    ok(r.j.edits.length === 1 && /improved/.test(r.j.edits[0].item.replace), "only exact, verified text edits kept");
+    r = await call(PI, "POST", `/tenure/suggestions/${r.j.edits[0].id}/accept`, {}, L); ok(r.s === 200, "text edit applied");
+    r = await call(PI, "GET", `/tenure/reports/${repId}`, undefined, L); ok(r.j.content !== before && /\(improved\)/.test(r.j.content), "draft updated");
+    r = await call(CO, "GET", `/tenure/reports/${repId}/review`, undefined, L); ok(r.s === 403 || !(r.j.edits || []).length, "draft review is private");
+    // monthly automatic review on the 1st, 6 AM New York (11:00 UTC)
+    started.length = 0;
+    const m1 = await tl.hourlyTick("https://app.example", new Date("2027-02-01T11:03:00Z"));
+    ok(m1.reviews >= 1 && started.some((x) => x.checkId), "monthly AI review starts on the 1st");
+    const m2 = await tl.hourlyTick("https://app.example", new Date("2027-02-01T11:30:00Z")); ok(!m2.reviews, "only one review a month");
+  }
   r = await call(PI, "DELETE", `/tenure/logs/${lid}`, undefined, L); ok(r.s === 200, "log deleted");
   await bk.setSetting(`gmail:${LAB1}:u-pi`, {});
   globalThis.fetch = prevFetch;

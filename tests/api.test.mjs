@@ -324,6 +324,18 @@ r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" i
   r = await call(ST, "POST", "/notebooks/u-st/entries", { entry_date: today, title: "Empty" }, L); const e3 = r.j.id;
   r = await call(ST, "POST", `/notebook/${e3}/sign`, {}, L); ok(r.s === 400, "can't sign an empty entry");
   r = await call(ST, "DELETE", `/notebook/${e3}`, undefined, L); ok(r.s === 200, "draft deleted");
+  // PI and lab admins keep their own notebooks
+  r = await call(PI, "POST", "/notebooks/u-pi/entries", { entry_date: today, title: "Catalyst screening idea" }, L); ok(r.s === 201, "PI starts own notebook entry"); const pe = r.j.id;
+  r = await call(CO, "GET", `/notebook/${pe}`, undefined, L); ok(r.s === 403, "lab admins can't open the PI's notebook");
+  r = await call(CO, "GET", "/notebooks/u-pi", undefined, L); ok(r.s === 403, "...or its list");
+  r = await call(PI, "GET", "/notebooks", undefined, L); ok(r.j.some((x) => x.id === "u-pi" && x.entries === 1), "PI sees own notebook in the overview");
+  r = await call(CO, "GET", "/notebooks", undefined, L); ok(!r.j.some((x) => x.id === "u-pi") && r.j.some((x) => x.id === CO.id), "admin sees own notebook, not the PI's");
+  r = await call(CO, "POST", `/notebooks/${CO.id}/entries`, { entry_date: today, title: "Instrument maintenance log" }, L); ok(r.s === 201, "admin starts own entry"); const ae = r.j.id;
+  await call(CO, "PUT", `/notebook/${ae}`, { activities: "<p>Replaced the GC septum</p>" }, L);
+  r = await call(CO, "POST", `/notebook/${ae}/sign`, {}, L); ok(r.s === 200, "admin signs own entry");
+  r = await call(CO, "POST", `/notebook/${ae}/witness`, {}, L); ok(r.s === 403, "can't witness your own entry");
+  r = await call(PI, "POST", `/notebook/${ae}/witness`, {}, L); ok(r.s === 200, "PI witnesses the admin's entry");
+  r = await call(ST3, "GET", `/notebook/${ae}`, undefined, L); ok(r.s === 403, "students can't open an admin's notebook");
   r = await call(PI, "GET", "/notebooks", undefined, L); const row = r.j.find((x) => x.id === "u-st");
   ok(row.entries === 2 && row.to_witness === 1, "PI's overview counts entries and ones to witness");
   r = await call(ST3, "GET", "/notebooks", undefined, L); ok(r.j.length === 1 && r.j[0].id === "u-st3", "student sees only their own notebook");

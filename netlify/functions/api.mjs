@@ -603,11 +603,12 @@ route("POST", "/media/:id/complete", async ({ me, params }) => {
 async function canViewMedia(user, m) {
   const me = inLab(user, m.lab_id);
   if (!me) return false; // not a member of the lab that owns this file
-  if (m.owner_id === me.id || seesAll(me)) return true;
-  if (m.notebook_entry_id) {
+  if (m.owner_id === me.id) return true;
+  if (m.notebook_entry_id) { // photos in a notebook follow the notebook's privacy
     const [e] = await sql`SELECT student_id FROM notebook_entries WHERE id = ${m.notebook_entry_id} AND lab_id = ${m.lab_id}`;
-    if (e && canOpenFolder(me, e.student_id)) return true;
+    return !!e && (await canOpenNotebook(me, e.student_id));
   }
+  if (seesAll(me)) return true;
   if (m.protocol_id) {
     const p = await getProtocol(m.protocol_id, m.lab_id);
     if (p && canView(me, p)) return true;
@@ -1569,13 +1570,21 @@ async function folderOwner(labId, memberId) {
 const NB_TEXT = { title: 300, project: 120, objective: 4000, next_steps: 4000, activities: 200000, observations: 200000 };
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const nbMediaIds = (e) => { const ids = new Set(); for (const f of ["activities", "observations"]) for (const m of String(e[f] || "").matchAll(MEDIA_SRC)) ids.add(Number(m[1])); return [...ids]; };
+// Who can open a person's notebook: the person; the PI and lab admins for everyone except the PI,
+// whose own notebook is private to them.
+async function canOpenNotebook(me, personId) {
+  if (me.id === personId) return true;
+  if (!isLabStaff(me)) return false;
+  const [m] = await sql`SELECT role FROM lab_members WHERE lab_id = ${me.lab_id} AND member_id = ${personId}`;
+  return !!m && m.role !== "owner";
+}
 async function nbEntry(me, id) {
   const [e] = await sql`SELECT e.*, e.entry_date::text AS entry_date, w.full_name AS witnessed_by_name, w.email AS witnessed_by_email,
       p.title AS protocol_title, p.status AS protocol_status
     FROM notebook_entries e LEFT JOIN members w ON w.id = e.witnessed_by LEFT JOIN protocols p ON p.id = e.protocol_id
     WHERE e.id = ${id} AND e.lab_id = ${me.lab_id}`;
   if (!e) notFound();
-  if (!canOpenFolder(me, e.student_id)) deny("Only this student, the PI and lab admins can open this notebook");
+  if (!(await canOpenNotebook(me, e.student_id))) deny("Only the notebook's owner, the PI and lab admins can open this notebook");
   return e;
 }
 async function nbClean(me, studentId, body, cur = {}) {
@@ -1617,14 +1626,14 @@ route("GET", "/notebooks", async ({ me }) => {
       MAX(e.entry_date)::text AS last_entry
     FROM lab_members lm JOIN members m ON m.id = lm.member_id
     LEFT JOIN notebook_entries e ON e.lab_id = lm.lab_id AND e.student_id = m.id
-    WHERE lm.lab_id = ${me.lab_id} AND lm.role <> 'owner' AND (${isLabStaff(me)} OR m.id = ${me.id})
+    WHERE lm.lab_id = ${me.lab_id} AND (lm.role <> 'owner' OR m.id = ${me.id}) AND (${isLabStaff(me)} OR m.id = ${me.id})
     GROUP BY m.id, m.email, m.full_name, lm.role, lm.position, lm.active
     ORDER BY lm.active DESC, MAX(e.entry_date) DESC NULLS LAST, m.full_name NULLS LAST`;
   return json(rows);
 });
 
 route("GET", "/notebooks/:member", async ({ me, params, query }) => {
-  if (!canOpenFolder(me, params.member)) deny("Only this student, the PI and lab admins can open this notebook");
+  if (!(await canOpenNotebook(me, params.member))) deny("Only the notebook's owner, the PI and lab admins can open this notebook");
   const owner = await folderOwner(me.lab_id, params.member);
   if (!owner) notFound();
   const q = String(query.get("q") || "").trim().slice(0, 100);
@@ -1645,7 +1654,7 @@ route("GET", "/notebooks/:member", async ({ me, params, query }) => {
 
 // New entry: blank, from a protocol, or copied from an earlier entry. Only the student writes their own notebook.
 route("POST", "/notebooks/:member/entries", async ({ me, params, body }) => {
-  if (me.id !== params.member) deny("Only the student writes entries in their notebook. You can comment on and witness entries.");
+  if (me.id !== params.member) deny("Only the notebook's owner writes entries in it. You can comment on and witness entries.");
   let base = {};
   if (body.from_entry) {
     const src = await nbEntry(me, Number(body.from_entry));

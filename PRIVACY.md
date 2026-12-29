@@ -125,7 +125,7 @@ When a faculty member asks for a review (or leaves the monthly review on, which 
 
 ## Lab notebooks
 
-Each student's lab notebook is private to that student, the lab owner (PI) and lab admins, the same as their folder. Only the student writes and signs their entries. Signed entries are locked; later corrections are added as dated addenda, and the PI or an admin can add comments and witness an entry. Photos pasted into an entry can be opened only by people who can open that notebook. Notebooks are included in the lab's backup file and in the weekly Google Drive backup, and they are removed with the lab, or with the student's account.
+Each student's or lab admin's lab notebook is private to that person, the lab owner (PI) and lab admins. The PI's own notebook is private to the PI alone. Only a notebook's owner writes and signs its entries. Signed entries are locked; later corrections are added as dated addenda, and the PI or an admin can add comments and witness an entry. Photos pasted into an entry can be opened only by people who can open that notebook. Notebooks are included in the lab's backup file and in the weekly Google Drive backup, and they are removed with the lab, or with the student's account.
 
 ## Themes
 

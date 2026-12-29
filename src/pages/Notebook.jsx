@@ -36,11 +36,22 @@ function AllNotebooks() {
   const nav = useNavigate();
   const { data, error, loading } = useApi("/notebooks");
   const [q, setQ] = useState("");
-  const rows = (data || []).filter((f) => !q || `${f.full_name || ""} ${f.email} ${f.position || ""}`.toLowerCase().includes(q.toLowerCase()));
-  const waiting = (data || []).reduce((n, r) => n + r.to_witness, 0);
+  const { me } = useMe();
+  const own = (data || []).find((f) => f.id === me.id);
+  const others = (data || []).filter((f) => f.id !== me.id);
+  const rows = others.filter((f) => !q || `${f.full_name || ""} ${f.email} ${f.position || ""}`.toLowerCase().includes(q.toLowerCase()));
+  const waiting = others.reduce((n, r) => n + r.to_witness, 0);
   return (
     <>
-      <PageHead title="Lab notebooks" sub="Each student's dated record of what they did, observed and found. Only they, you and your lab admins can read it." />
+      <PageHead title="Lab notebooks" sub="Each member's dated record of what they did, observed and found. Only they, the PI and lab admins can read it." />
+      <Link to={`/notebook/person/${encodeURIComponent(me.id)}`} className="card own-notebook">
+        <span className="own-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 3h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6z" /><path d="M6 3v18M3.5 7H6M3.5 12H6M3.5 17H6M10 8h5M10 12h5" /></svg></span>
+        <span className="own-text"><strong>My lab notebook</strong>
+          <span className="small muted">{own?.entries ? `${own.entries} ${own.entries === 1 ? "entry" : "entries"}${own.last_entry ? ` · last on ${dayLabel(own.last_entry)}` : ""}` : "Keep your own dated record of experiments, ideas and lab work."}{me.role === "owner" ? " Private to you." : ""}</span>
+        </span>
+        <span className="btn small">Open</span>
+      </Link>
+      <h2 className="section-title">Lab members</h2>
       {waiting > 0 && <p className="notice small">{waiting} signed {waiting === 1 ? "entry is" : "entries are"} waiting for you to witness.</p>}
       <div className="toolbar"><input placeholder="Search people…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search people" /></div>
       <ErrorMsg error={error} />
@@ -85,12 +96,12 @@ function NotebookList({ memberId }) {
   const owner = data?.owner;
   return (
     <>
-      {staff && !mine && <p className="small"><Link to="/notebook">← All lab notebooks</Link></p>}
+      {staff && <p className="small"><Link to="/notebook">← All lab notebooks</Link></p>}
       <PageHead title={mine ? "My lab notebook" : `${owner ? owner.full_name || owner.email : "Student"}'s lab notebook`}
-        sub={mine ? "A dated record of what you did, observed and found. Sign each entry when it's complete; your PI can then witness it." : "Private to this student, the PI and lab admins. Entries are written and signed by the student."}>
+        sub={mine ? (me.role === "owner" ? "Your own dated record of experiments, ideas and lab work. Private to you: lab admins can't open it." : me.role === "admin" ? "Your own dated record of lab work. Sign each entry when it's complete; the PI can read and witness it." : "A dated record of what you did, observed and found. Sign each entry when it's complete; your PI can then witness it.") : "Private to this person, the PI and lab admins. Entries are written and signed by the notebook's owner."}>
         {mine && <button onClick={() => setCreating(true)}>+ New entry</button>}
       </PageHead>
-      <StudentTabs memberId={memberId} mine={mine && !staff ? true : mine} active="notebook" />
+      {!(mine && staff) && <StudentTabs memberId={memberId} mine={mine} active="notebook" />}
       <div className="toolbar">
         <input placeholder="Search entries, tags, results…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search entries" />
         {data?.projects?.length > 0 && (
@@ -198,7 +209,7 @@ function Entry({ id }) {
   const nav = useNavigate();
   if (!e) return error ? <ErrorMsg error={error} /> : <Loading />;
   const act = async (fn, ok) => { setErr(""); setMsg(""); try { await fn(); setMsg(ok); reload(); } catch (x) { setErr(x.message); } };
-  const back = e.mine ? "/notebook" : `/notebook/person/${encodeURIComponent(e.student_id)}`;
+  const back = e.mine && !e.staff ? "/notebook" : `/notebook/person/${encodeURIComponent(e.student_id)}`;
   if (editing && e.can_edit) return <EntryEditor e={e} back={back} onDone={(saved) => { setEditing(false); if (saved) setMsg("Saved."); reload(); }} />;
   return (
     <>

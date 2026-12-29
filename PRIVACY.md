@@ -122,3 +122,11 @@ If a faculty member turns it on and enters their ORCID iD or pages to watch, the
 ## AI reviewer (tenure)
 
 When a faculty member asks for a review (or leaves the monthly review on, which runs on the 1st at 6 AM their time), their own tenure record, recent daily logs, guidelines and career stage are sent to the AI model through Netlify AI Gateway. For a draft review, the report text is sent as well. The data is not used to train models. A second AI check removes any suggested edit that would add facts not already in the record. Results are visible only to that faculty member, and nothing changes until they apply an edit or save an answer. Reviews are deleted with the account.
+
+## Lab notebooks
+
+Each student's lab notebook is private to that student, the lab owner (PI) and lab admins, the same as their folder. Only the student writes and signs their entries. Signed entries are locked; later corrections are added as dated addenda, and the PI or an admin can add comments and witness an entry. Photos pasted into an entry can be opened only by people who can open that notebook. Notebooks are included in the lab's backup file and in the weekly Google Drive backup, and they are removed with the lab, or with the student's account.
+
+## Themes
+
+Your theme choice is stored with your account so it follows you to other devices. Fonts are bundled with the app, so no font service sees your visits.

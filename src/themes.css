@@ -1,0 +1,141 @@
+/* Themes. Every colour and font in the app comes from these tokens.
+   The default (:root) is "Clean lab". Each [data-theme] block overrides what differs.
+   Open-source palettes keep their published colours: Nord (MIT, Arctic Ice Studio), Dracula (MIT, Dracula Theme),
+   Solarized (MIT, Ethan Schoonover), Catppuccin (MIT, Catppuccin org), Gruvbox (MIT, Pavel Pertsev). */
+
+:root {
+  color-scheme: light;
+  --heading: "Space Grotesk", "Inter Variable", system-ui, sans-serif;
+  --sans: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  --radius: 14px;
+  --bg: #f5f7fb; --panel: #ffffff; --surface-2: #f1f4f9; --paper: #ffffff; --paper-ink: #111827;
+  --ink: #111827; --ink-2: #374151; --muted: #5b6474; --line: #e5e9f0; --line-2: #d3d9e3;
+  --accent: #4257d8; --accent-2: #3046c9; --accent-soft: #eef1fe; --accent-line: #c5cdf8; --on-accent: #ffffff;
+  --ok: #17703f; --ok-soft: #e4f5ea;
+  --warn: #b45309; --warn-ink: #8a3c06; --warn-soft: #fff4e6; --warn-line: #fbd2a5;
+  --bad: #b42318; --bad-soft: #fef0ef; --bad-line: #f7c6c1;
+  --info: #1f5f99; --info-soft: #e7f0fa;
+  --side-bg: #0f172a; --side-ink: #e2e8f0; --side-muted: #a5b1c3; --side-hover: #1e293b; --side-active-bg: #26324a; --side-active-ink: #ffffff; --side-line: #1e293b;
+  --top-bg: #ffffff;
+  --shadow: 0 1px 2px rgba(15, 23, 42, .06), 0 1px 1px rgba(15, 23, 42, .03);
+  --shadow-lg: 0 18px 40px rgba(15, 23, 42, .12);
+  --overlay: rgba(15, 23, 42, .5);
+  --card-border: transparent;
+}
+
+/* Clean lab, dark */
+[data-theme="clean-dark"] {
+  color-scheme: dark;
+  --bg: #0b1120; --panel: #131c2e; --surface-2: #1a2438; --paper: #f8fafc; --paper-ink: #111827;
+  --ink: #e5e9f2; --ink-2: #c8d0de; --muted: #9aa6b8; --line: #243049; --line-2: #33415c;
+  --accent: #7b8cff; --accent-2: #9aa7ff; --accent-soft: #1f2a4d; --accent-line: #3a4a85; --on-accent: #0b1120;
+  --ok: #5fd39a; --ok-soft: #12321f; --warn: #f5a55a; --warn-ink: #f8c08b; --warn-soft: #3a2614; --warn-line: #6b4520;
+  --bad: #ff8a80; --bad-soft: #3a1717; --bad-line: #6e2b2b; --info: #7cb8f2; --info-soft: #14283f;
+  --side-bg: #070b16; --side-hover: #131c2e; --side-active-bg: #1f2a4d; --side-line: #131c2e;
+  --top-bg: #131c2e; --shadow: none; --shadow-lg: 0 18px 40px rgba(0, 0, 0, .5); --overlay: rgba(0, 0, 0, .6); --card-border: #243049;
+}
+
+/* Field notebook: the original look */
+[data-theme="field"] {
+  --heading: "Fraunces Variable", "Iowan Old Style", Palatino, Georgia, serif;
+  --radius: 12px;
+  --bg: #f4f1ea; --panel: #ffffff; --surface-2: #f3f1ea; --ink: #1d2420; --ink-2: #3b443f; --muted: #5f665f; --line: #e3dfd3; --line-2: #d6d1c4;
+  --accent: #1f4d3a; --accent-2: #2f6b52; --accent-soft: #e2ece5; --accent-line: #bcd6c6;
+  --ok: #1d6b3c; --ok-soft: #e1f2e7; --warn: #a1620f; --warn-ink: #6e4a0e; --warn-soft: #fbf1df; --warn-line: #efcf9a;
+  --bad: #9b2c22; --bad-soft: #f8e4e2; --bad-line: #efc9c6; --info: #2b5f8a; --info-soft: #e3edf6;
+  --side-bg: #fbfaf6; --side-ink: #1d2420; --side-muted: #5f665f; --side-hover: #f0ede4; --side-active-bg: #e2ece5; --side-active-ink: #1f4d3a; --side-line: #e3dfd3;
+  --shadow: none; --card-border: #e3dfd3; --overlay: rgba(20, 28, 24, .45);
+}
+
+/* Night bench: dark, monospaced numbers */
+[data-theme="night"] {
+  color-scheme: dark;
+  --heading: "IBM Plex Sans", system-ui, sans-serif; --sans: "IBM Plex Sans", system-ui, sans-serif;
+  --radius: 10px;
+  --bg: #0e1114; --panel: #13171b; --surface-2: #1a2027; --paper: #f4f5f6; --paper-ink: #14181c;
+  --ink: #e6e9ec; --ink-2: #c9cfd5; --muted: #9aa3ad; --line: #222830; --line-2: #2c343d;
+  --accent: #7ee0c3; --accent-2: #a6ecd8; --accent-soft: #15302a; --accent-line: #2b5a4d; --on-accent: #0e1114;
+  --ok: #7ee0c3; --ok-soft: #15302a; --warn: #f5b867; --warn-ink: #f7c98b; --warn-soft: #32261a; --warn-line: #5d4524;
+  --bad: #ff8a80; --bad-soft: #351a1a; --bad-line: #643030; --info: #8cc3f5; --info-soft: #172636;
+  --side-bg: #0e1114; --side-ink: #c9cfd5; --side-muted: #8b949e; --side-hover: #1a2027; --side-active-bg: #1f262e; --side-active-ink: #ffffff; --side-line: #222830;
+  --top-bg: #0e1114; --shadow: none; --shadow-lg: 0 18px 40px rgba(0, 0, 0, .55); --overlay: rgba(0, 0, 0, .6); --card-border: #222830;
+}
+
+/* High contrast (accessibility) */
+[data-theme="contrast"] {
+  --bg: #ffffff; --panel: #ffffff; --surface-2: #f2f2f2; --ink: #000000; --ink-2: #000000; --muted: #333333; --line: #000000; --line-2: #000000;
+  --accent: #0033cc; --accent-2: #001f80; --accent-soft: #e6ecff; --accent-line: #0033cc;
+  --ok: #005c1f; --ok-soft: #e3f5e8; --warn: #8a3c00; --warn-ink: #5c2800; --warn-soft: #fff0dc; --warn-line: #8a3c00;
+  --bad: #a3000b; --bad-soft: #ffe8ea; --bad-line: #a3000b; --info: #00478f; --info-soft: #e5f0fb;
+  --side-bg: #000000; --side-ink: #ffffff; --side-muted: #e0e0e0; --side-hover: #222222; --side-active-bg: #ffffff; --side-active-ink: #000000; --side-line: #444444;
+  --shadow: none; --card-border: #000000;
+}
+
+/* Nord (MIT) */
+[data-theme="nord"] {
+  color-scheme: dark;
+  --bg: #2e3440; --panel: #3b4252; --surface-2: #434c5e; --paper: #eceff4; --paper-ink: #2e3440;
+  --ink: #eceff4; --ink-2: #e5e9f0; --muted: #c0c8d6; --line: #4c566a; --line-2: #56617a;
+  --accent: #88c0d0; --accent-2: #8fbcbb; --accent-soft: #3d4f5f; --accent-line: #5e81ac; --on-accent: #2e3440;
+  --ok: #a3be8c; --ok-soft: #3f4a40; --warn: #ebcb8b; --warn-ink: #ebcb8b; --warn-soft: #4a4637; --warn-line: #8a7a55;
+  --bad: #e38c93; --bad-soft: #4e3a42; --bad-line: #8a4f57; --info: #81a1c1; --info-soft: #3b4a5e;
+  --side-bg: #272c36; --side-ink: #e5e9f0; --side-muted: #b4bccb; --side-hover: #3b4252; --side-active-bg: #434c5e; --side-active-ink: #88c0d0; --side-line: #3b4252;
+  --top-bg: #3b4252; --shadow: none; --shadow-lg: 0 18px 40px rgba(0, 0, 0, .4); --overlay: rgba(0, 0, 0, .55); --card-border: #4c566a;
+}
+
+/* Dracula (MIT) */
+[data-theme="dracula"] {
+  color-scheme: dark;
+  --bg: #21222c; --panel: #282a36; --surface-2: #343746; --paper: #f8f8f2; --paper-ink: #21222c;
+  --ink: #f8f8f2; --ink-2: #e9e9e4; --muted: #b6bbd3; --line: #44475a; --line-2: #565a73;
+  --accent: #bd93f9; --accent-2: #ff79c6; --accent-soft: #3c3452; --accent-line: #6c5a96; --on-accent: #21222c;
+  --ok: #50fa7b; --ok-soft: #26402e; --warn: #ffb86c; --warn-ink: #ffb86c; --warn-soft: #433528; --warn-line: #7a5a35;
+  --bad: #ff6e6e; --bad-soft: #452a30; --bad-line: #7d3a42; --info: #8be9fd; --info-soft: #24404a;
+  --side-bg: #191a21; --side-ink: #f8f8f2; --side-muted: #b6bbd3; --side-hover: #282a36; --side-active-bg: #44475a; --side-active-ink: #ffffff; --side-line: #282a36;
+  --top-bg: #282a36; --shadow: none; --shadow-lg: 0 18px 40px rgba(0, 0, 0, .5); --overlay: rgba(0, 0, 0, .6); --card-border: #44475a;
+}
+
+/* Solarized Light (MIT) */
+[data-theme="solarized"] {
+  --bg: #fdf6e3; --panel: #fffcf2; --surface-2: #eee8d5; --ink: #073642; --ink-2: #304e57; --muted: #4f6870; --line: #e4dcc3; --line-2: #d3c9aa;
+  --accent: #1f6fae; --accent-2: #175a8f; --accent-soft: #e6eef0; --accent-line: #a9c6de;
+  --ok: #56650a; --ok-soft: #eef0d4; --warn: #9a4a07; --warn-ink: #7a3a05; --warn-soft: #fbead2; --warn-line: #e5b98a;
+  --bad: #b8211e; --bad-soft: #fbe4dc; --bad-line: #eab3a6; --info: #1d6e6a; --info-soft: #e1efe9;
+  --side-bg: #002b36; --side-ink: #eee8d5; --side-muted: #a7b4b4; --side-hover: #073642; --side-active-bg: #0d4552; --side-active-ink: #fdf6e3; --side-line: #073642;
+  --shadow: none; --card-border: #e4dcc3;
+}
+
+/* Catppuccin Latte (MIT) */
+[data-theme="latte"] {
+  --bg: #eff1f5; --panel: #ffffff; --surface-2: #e6e9ef; --ink: #4c4f69; --ink-2: #4c4f69; --muted: #5c5f77; --line: #dce0e8; --line-2: #ccd0da;
+  --accent: #7136d6; --accent-2: #5f27c0; --accent-soft: #efe7fd; --accent-line: #cdb6f6;
+  --ok: #2e7a1a; --ok-soft: #e4f3dd; --warn: #b04f05; --warn-ink: #8e3f04; --warn-soft: #fdeedd; --warn-line: #f4c59a;
+  --bad: #c41545; --bad-soft: #fde6ec; --bad-line: #f3b3c4; --info: #1a5fd0; --info-soft: #e3ecfd;
+  --side-bg: #dce0e8; --side-ink: #4c4f69; --side-muted: #5c5f77; --side-hover: #ccd0da; --side-active-bg: #ffffff; --side-active-ink: #7136d6; --side-line: #ccd0da;
+}
+
+/* Catppuccin Mocha (MIT) */
+[data-theme="mocha"] {
+  color-scheme: dark;
+  --bg: #1e1e2e; --panel: #262637; --surface-2: #313244; --paper: #eff1f5; --paper-ink: #4c4f69;
+  --ink: #cdd6f4; --ink-2: #bac2de; --muted: #a6adc8; --line: #393a51; --line-2: #45475a;
+  --accent: #cba6f7; --accent-2: #f5c2e7; --accent-soft: #3a3150; --accent-line: #6c5a8f; --on-accent: #1e1e2e;
+  --ok: #a6e3a1; --ok-soft: #2b3a32; --warn: #fab387; --warn-ink: #fab387; --warn-soft: #3f3229; --warn-line: #7b5a45;
+  --bad: #f38ba8; --bad-soft: #432c38; --bad-line: #7d4256; --info: #89b4fa; --info-soft: #28324a;
+  --side-bg: #181825; --side-ink: #cdd6f4; --side-muted: #a6adc8; --side-hover: #262637; --side-active-bg: #313244; --side-active-ink: #cba6f7; --side-line: #262637;
+  --top-bg: #262637; --shadow: none; --shadow-lg: 0 18px 40px rgba(0, 0, 0, .5); --overlay: rgba(0, 0, 0, .6); --card-border: #393a51;
+}
+
+/* Gruvbox Dark (MIT) */
+[data-theme="gruvbox"] {
+  color-scheme: dark;
+  --heading: "IBM Plex Sans", system-ui, sans-serif;
+  --bg: #1d2021; --panel: #282828; --surface-2: #32302f; --paper: #fbf1c7; --paper-ink: #282828;
+  --ink: #ebdbb2; --ink-2: #d5c4a1; --muted: #bdae93; --line: #3c3836; --line-2: #504945;
+  --accent: #fabd2f; --accent-2: #fe8019; --accent-soft: #3e3424; --accent-line: #7c6a35; --on-accent: #1d2021;
+  --ok: #b8bb26; --ok-soft: #32361e; --warn: #fe8019; --warn-ink: #fe9a4a; --warn-soft: #3d2a1c; --warn-line: #7a4a24;
+  --bad: #fb4934; --bad-soft: #3d1f1c; --bad-line: #7a332b; --info: #83a598; --info-soft: #263330;
+  --side-bg: #1d2021; --side-ink: #ebdbb2; --side-muted: #bdae93; --side-hover: #282828; --side-active-bg: #3c3836; --side-active-ink: #fabd2f; --side-line: #282828;
+  --top-bg: #282828; --shadow: none; --shadow-lg: 0 18px 40px rgba(0, 0, 0, .5); --overlay: rgba(0, 0, 0, .6); --card-border: #3c3836;
+}

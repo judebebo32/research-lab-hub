@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { updateUser, logout } from "@netlify/identity";
 import { useMe } from "../App.jsx";
 import { api } from "../api.js";
 import { PageHead, ErrorMsg } from "../ui.jsx";
+import ThemePicker from "../ThemePicker.jsx";
+import { rememberChoice, applyTheme } from "../theme.js";
 
 export default function Profile() {
   const { me, reloadMe } = useMe();
@@ -24,6 +26,7 @@ export default function Profile() {
   return (
     <>
       <PageHead title="My profile" sub={me.email} />
+      <Appearance labId={me.lab_id} />
       <div className="grid2">
         <form className="card form" onSubmit={saveProfile}>
           <h2>Details</h2>
@@ -74,6 +77,26 @@ function DeleteAccount({ me }) {
           </div>
         </form>
       )}
+    </section>
+  );
+}
+
+function Appearance({ labId }) {
+  const [prefs, setPrefs] = useState(null);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { api.get("/me/prefs").then(setPrefs).catch(() => setPrefs({ theme: "", lab_theme: "" })); }, []);
+  if (!prefs) return null;
+  const pick = async (theme) => {
+    setPrefs({ ...prefs, theme });
+    if (theme) rememberChoice(theme); else { rememberChoice(""); applyTheme(prefs.lab_theme || "clean"); }
+    try { await api.put("/me/prefs", { theme }); setMsg("Saved. Your theme follows you to your other devices."); } catch (e) { setMsg(e.message); }
+  };
+  return (
+    <section className="card" id="appearance">
+      <h2>Appearance</h2>
+      <p className="small muted">Pick a theme. It changes only how the app looks for you.</p>
+      <ThemePicker value={prefs.theme} onChange={pick} allowLab={!!labId} labTheme={prefs.lab_theme} />
+      {msg && <p className="small ok">{msg}</p>}
     </section>
   );
 }

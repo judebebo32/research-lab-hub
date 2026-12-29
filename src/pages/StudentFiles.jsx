@@ -4,6 +4,7 @@ import { useMe } from "../App.jsx";
 import { api, fmtDate, fmtDateTime, who } from "../api.js";
 import { useApi, Loading, ErrorMsg, PageHead, Empty, Modal } from "../ui.jsx";
 import { uploadStudentFile, fmtBytes } from "../media.jsx";
+import { StudentTabs } from "./Notebook.jsx";
 
 const staffOf = (me) => me.role === "owner" || me.role === "admin";
 const ICONS = [[/^image\//, "🖼"], [/^video\//, "🎞"], [/pdf$/, "📕"], [/(sheet|excel|csv)/, "📊"], [/(word|document)/, "📝"], [/(zip|compressed|tar)/, "🗜"]];
@@ -82,6 +83,7 @@ function Folder({ memberId }) {
           : "Private to this student, the PI and lab admins."}>
         <button onClick={() => setUploading(true)}>+ Upload files</button>
       </PageHead>
+      <StudentTabs memberId={memberId} mine={mine} active="files" />
       <div className="toolbar"><input placeholder="Search files, folders and notes…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
       <ErrorMsg error={error || actionError} />
       {loading && !data ? <Loading /> : files.length === 0 ? (

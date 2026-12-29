@@ -19,11 +19,14 @@ import Welcome from "./pages/Welcome.jsx";
 import Privacy from "./pages/Privacy.jsx";
 import Landing from "./pages/Landing.jsx";
 import StudentFiles from "./pages/StudentFiles.jsx";
+import Notebook from "./pages/Notebook.jsx";
 import Messages from "./pages/Messages.jsx";
 import Scheduling from "./pages/Scheduling.jsx";
 import { DailyLog, Reports, TenureSettings, Updates, Review } from "./pages/TenureLog.jsx";
 import MeetPublic from "./pages/MeetPublic.jsx";
 import { InstallButton } from "./install.jsx";
+import Icon from "./icons.jsx";
+import { applyTheme, rememberChoice, savedChoice } from "./theme.js";
 
 const MeContext = createContext(null);
 export const useMe = () => useContext(MeContext);
@@ -114,6 +117,15 @@ export default function App() {
     return () => { clearInterval(t); document.removeEventListener("visibilitychange", refreshUnread); };
   }, [refreshUnread, location.pathname]);
 
+  // Theme: the person's own choice (saved with their account), else the lab's default.
+  useEffect(() => {
+    if (!me) return;
+    api.get("/me/prefs").then((p) => {
+      if (p.theme) { if (p.theme !== savedChoice()) rememberChoice(p.theme); }
+      else if (!savedChoice()) applyTheme(p.lab_theme || "clean");
+    }).catch(() => {});
+  }, [me?.id, me?.lab_id]);
+
   const switchLab = (id) => { setLabId(id); window.location.assign("/"); };
 
   // Availability pages for invitees: no login, even if someone happens to be signed in on this browser.
@@ -154,18 +166,19 @@ export default function App() {
   const seesMembers = inLab && (has("manage_members") || has("view_activity") || me.role === "owner");
   const roleLabel = me.role === "owner" ? "PI / Owner" : me.role === "admin" ? "Admin" : me.role === "student" ? "Student" : "";
   const nav = inLab ? [
-    ["/", "Dashboard"],
-    ["/messages", "Messages", unread],
-    ["/files", me.role === "student" ? "My lab files" : "Student folders"],
-    ["/protocols", "Protocols"],
-    ...(me.role === "owner" || me.role === "admin" ? [["/scheduling", "Scheduling"]] : []),
-    ["/inventory", "Inventory"],
-    ["/activity", has("view_activity") ? "Lab activity" : "My activity"],
-    ...(seesMembers ? [["/members", "Members"]] : []),
-    ...(me.role === "owner" ? [["/lab-settings", "Lab settings"]] : []),
-  ] : [["/", "Get started"]];
-  if (me.has_tenure) nav.push(["/tenure", "Tenure & promotion"]);
-  if (me.is_platform_admin) nav.push(["/platform", "Platform admin"]);
+    ["/", "Dashboard", 0, "dashboard"],
+    ["/messages", "Messages", unread, "messages"],
+    ["/notebook", me.role === "student" ? "My lab notebook" : "Lab notebooks", 0, "notebook"],
+    ["/files", me.role === "student" ? "My lab files" : "Student folders", 0, "folder"],
+    ["/protocols", "Protocols", 0, "protocols"],
+    ...(me.role === "owner" || me.role === "admin" ? [["/scheduling", "Scheduling", 0, "calendar"]] : []),
+    ["/inventory", "Inventory", 0, "inventory"],
+    ["/activity", has("view_activity") ? "Lab activity" : "My activity", 0, "activity"],
+    ...(seesMembers ? [["/members", "Members", 0, "members"]] : []),
+    ...(me.role === "owner" ? [["/lab-settings", "Lab settings", 0, "settings"]] : []),
+  ] : [["/", "Get started", 0, "start"]];
+  if (me.has_tenure) nav.push(["/tenure", "Tenure & promotion", 0, "tenure"]);
+  if (me.is_platform_admin) nav.push(["/platform", "Platform admin", 0, "platform"]);
 
   return (
     <MeContext.Provider value={{ me, reloadMe: loadMe, switchLab }}>
@@ -173,7 +186,7 @@ export default function App() {
         <header className={`topbar ${me.labs.length > 1 ? "has-switch" : ""}`}>
           <button className="menu-btn ghost" aria-label="Menu" onClick={() => setMenuOpen((o) => !o)}>☰</button>
           <div className="brand">
-            <span className="logo" aria-hidden>⚗</span>
+            <span className="logo" aria-hidden><Icon name="flask" size={18} /></span>
             <span className="brand-name">{inLab ? me.lab.name : PLATFORM_NAME}</span>
           </div>
           {me.labs.length > 1 && (
@@ -187,14 +200,16 @@ export default function App() {
           </NavLink>
         </header>
         <nav className={`sidebar ${menuOpen ? "open" : ""}`}>
-          {nav.map(([to, label, badge]) => (
-            <NavLink key={to} to={to} end={to === "/"}>{label}{badge > 0 && <span className="nav-badge">{badge > 99 ? "99+" : badge}</span>}</NavLink>
+          <div className="side-brand"><span className="logo"><Icon name="flask" size={18} /></span><span>{inLab ? me.lab.name : PLATFORM_NAME}</span></div>
+          {nav.map(([to, label, badge, icon]) => (
+            <NavLink key={to} to={to} end={to === "/"} onClick={() => setMenuOpen(false)}><Icon name={icon} /><span className="nav-label">{label}</span>{badge > 0 && <span className="nav-badge">{badge > 99 ? "99+" : badge}</span>}</NavLink>
           ))}
           <div className="spacer" />
-          <InstallButton className="ghost install-link" />
-          {inLab && <NavLink to="/start">+ Start another lab</NavLink>}
-          <NavLink to="/profile">My profile</NavLink>
-          <button className="ghost logout" onClick={() => logout()}>Log out</button>
+          <InstallButton className="ghost install-link" label={<><Icon name="download" /><span className="nav-label">Install app</span></>} />
+          {inLab && <NavLink to="/start" onClick={() => setMenuOpen(false)}><Icon name="start" /><span className="nav-label">Start another lab</span></NavLink>}
+          <NavLink to="/profile#appearance" onClick={() => setMenuOpen(false)} className="theme-link"><Icon name="palette" /><span className="nav-label">Theme</span></NavLink>
+          <NavLink to="/profile" end onClick={() => setMenuOpen(false)}><Icon name="profile" /><span className="nav-label">My profile</span></NavLink>
+          <button className="ghost logout" onClick={() => logout()}><Icon name="logout" /><span className="nav-label">Log out</span></button>
           <div className="platform-foot">{PLATFORM_NAME} · <NavLink to="/privacy">Privacy & security</NavLink> · <a href="https://github.com/judebebo32/research-lab-hub/blob/main/CODE_OF_CONDUCT.md" target="_blank" rel="noreferrer">Code of Conduct</a> · <a href="https://github.com/judebebo32/research-lab-hub" target="_blank" rel="noreferrer">Open source</a></div>
         </nav>
         <main className={`content ${location.pathname.startsWith("/messages") ? "content-full" : ""}`}>
@@ -206,6 +221,9 @@ export default function App() {
                 <Route path="/messages/:id" element={<Messages onRead={refreshUnread} />} />
                 <Route path="/files" element={<StudentFiles />} />
                 <Route path="/files/:member" element={<StudentFiles />} />
+                <Route path="/notebook" element={<Notebook />} />
+                <Route path="/notebook/person/:member" element={<Notebook />} />
+                <Route path="/notebook/:id" element={<Notebook />} />
                 {(me.role === "owner" || me.role === "admin") && <Route path="/scheduling" element={<Scheduling />} />}
                 {(me.role === "owner" || me.role === "admin") && <Route path="/scheduling/:id" element={<Scheduling />} />}
                 <Route path="/protocols" element={<Protocols />} />

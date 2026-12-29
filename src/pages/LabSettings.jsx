@@ -3,6 +3,8 @@ import { useMe } from "../App.jsx";
 import { api, isoDate } from "../api.js";
 import { useApi, ErrorMsg, PageHead, Loading } from "../ui.jsx";
 import DriveBackup from "./DriveBackup.jsx";
+import ThemePicker from "../ThemePicker.jsx";
+import { applyTheme, savedChoice } from "../theme.js";
 
 const slugify = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 const mb = (n) => (n >= 1024 ? `${(n / 1024).toFixed(1)} GB` : `${n} MB`);
@@ -78,6 +80,7 @@ export default function LabSettings() {
           {backupMsg && <p className="ok">{backupMsg}</p>}
         </section>
       </div>
+      <LabTheme />
       <DriveBackup labName={lab.name} />
       <DeleteLab lab={lab} />
     </>
@@ -107,6 +110,26 @@ function DeleteLab({ lab }) {
           </div>
         </form>
       )}
+    </section>
+  );
+}
+
+function LabTheme() {
+  const [prefs, setPrefs] = useState(null);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { api.get("/me/prefs").then(setPrefs).catch(() => setPrefs({ theme: "", lab_theme: "" })); }, []);
+  if (!prefs) return null;
+  const pick = async (theme) => {
+    setPrefs({ ...prefs, lab_theme: theme });
+    if (!savedChoice()) applyTheme(theme || "clean");
+    try { await api.put("/lab/theme", { theme }); setMsg("Saved. Members who haven't picked their own theme now see this one."); } catch (e) { setMsg(e.message); }
+  };
+  return (
+    <section className="card">
+      <h2>Lab theme</h2>
+      <p className="small muted">The default look for everyone in this lab. Each person can still choose their own under My profile → Appearance.</p>
+      <ThemePicker value={prefs.lab_theme || "clean"} onChange={pick} allowSystem={false} />
+      {msg && <p className="small ok">{msg}</p>}
     </section>
   );
 }

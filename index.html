@@ -6,13 +6,21 @@
     <link rel="icon" type="image/png" href="/icons/favicon-64.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-    <meta name="theme-color" content="#1f4d3a" />
+    <meta name="theme-color" content="#ffffff" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Lab Hub" />
     <meta name="description" content="Open-source platform for research labs: protocols with PI review, inventory, activity tracking and a private tenure &amp; promotion record." />
     <title>%PLATFORM_NAME%</title>
+    <script>
+      // Apply the saved theme before anything draws, so there is no flash of the wrong colours.
+      try {
+        var t = localStorage.getItem("labhub-theme");
+        if (t === "system") t = matchMedia("(prefers-color-scheme: dark)").matches ? "clean-dark" : "clean";
+        if (t && t !== "clean" && /^[a-z-]+$/.test(t)) document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

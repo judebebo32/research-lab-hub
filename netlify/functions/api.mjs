@@ -181,6 +181,27 @@ const route = (method, pattern, handler, opts = {}) => {
 
 // --- me ---
 route("GET", "/me", async ({ me }) => json(me), { lab: "optional" });
+// Appearance: each person's theme follows them across devices; the PI can set a default for the lab.
+const THEME_IDS = ["system", "clean", "clean-dark", "field", "night", "contrast", "nord", "dracula", "solarized", "latte", "mocha", "gruvbox"];
+route("GET", "/me/prefs", async ({ me }) => {
+  const prefs = (await getSetting(`prefs:${me.id}`)) || {};
+  const lab = me.lab_id ? (await getSetting(`labtheme:${me.lab_id}`)) || null : null;
+  return json({ theme: prefs.theme || "", lab_theme: lab?.theme || "" });
+}, { lab: "optional" });
+route("PUT", "/me/prefs", async ({ me, body }) => {
+  const theme = String(body.theme || "");
+  if (theme && !THEME_IDS.includes(theme)) return err("Unknown theme");
+  const prefs = (await getSetting(`prefs:${me.id}`)) || {};
+  await setSetting(`prefs:${me.id}`, { ...prefs, theme });
+  return json({ ok: true, theme });
+}, { lab: "optional" });
+route("PUT", "/lab/theme", async ({ me, body }) => {
+  if (me.role !== "owner") deny("Only the PI can set the lab's default theme");
+  const theme = String(body.theme || "");
+  if (theme && !THEME_IDS.includes(theme)) return err("Unknown theme");
+  await setSetting(`labtheme:${me.lab_id}`, { theme });
+  return json({ ok: true, theme });
+});
 route("PUT", "/me", async ({ me, body }) => {
   await sql`UPDATE members SET full_name = ${clean(body.full_name)} WHERE id = ${me.id}`;
   if (me.lab_id && "position" in body) {
@@ -583,6 +604,10 @@ async function canViewMedia(user, m) {
   const me = inLab(user, m.lab_id);
   if (!me) return false; // not a member of the lab that owns this file
   if (m.owner_id === me.id || seesAll(me)) return true;
+  if (m.notebook_entry_id) {
+    const [e] = await sql`SELECT student_id FROM notebook_entries WHERE id = ${m.notebook_entry_id} AND lab_id = ${m.lab_id}`;
+    if (e && canOpenFolder(me, e.student_id)) return true;
+  }
   if (m.protocol_id) {
     const p = await getProtocol(m.protocol_id, m.lab_id);
     if (p && canView(me, p)) return true;
@@ -814,6 +839,7 @@ route("DELETE", "/lab", async ({ me, body }) => {
   }
   await deleteLabFiles(me.lab_id);
   await sql`DELETE FROM app_settings WHERE key = ${gkey(me.lab_id)}`;
+  await sql`DELETE FROM app_settings WHERE key = ${`labtheme:${me.lab_id}`}`;
   await sql`DELETE FROM labs WHERE id = ${me.lab_id}`; // cascades to members, protocols, inventory, activity, files, invites
   await log({ id: me.id }, "lab_deleted", "lab", me.lab_id, me.lab.name, null);
   return json({ ok: true });
@@ -831,6 +857,7 @@ route("DELETE", "/me", async ({ me, body }) => {
   await sql`DELETE FROM tenure_suggestions WHERE owner_id = ${me.id}`;
   await sql`DELETE FROM tenure_checks WHERE owner_id = ${me.id}`;
   await setSetting(tkey(me.id), {});
+  await sql`DELETE FROM app_settings WHERE key = ${`prefs:${me.id}`}`;
   await sql`DELETE FROM ai_jobs WHERE owner_id = ${me.id}`;
   await sql`DELETE FROM access_grants WHERE email = ${me.email}`;
   await sql`DELETE FROM lab_members WHERE member_id = ${me.id}`;
@@ -1536,6 +1563,184 @@ async function folderOwner(labId, memberId) {
     WHERE lm.lab_id = ${labId} AND lm.member_id = ${memberId}`;
   return m;
 }
+
+// ---------- lab notebooks ----------
+// Each student's dated record of what they did, saw and found. Private to the student, the PI and lab admins.
+const NB_TEXT = { title: 300, project: 120, objective: 4000, next_steps: 4000, activities: 200000, observations: 200000 };
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const nbMediaIds = (e) => { const ids = new Set(); for (const f of ["activities", "observations"]) for (const m of String(e[f] || "").matchAll(MEDIA_SRC)) ids.add(Number(m[1])); return [...ids]; };
+async function nbEntry(me, id) {
+  const [e] = await sql`SELECT e.*, e.entry_date::text AS entry_date, w.full_name AS witnessed_by_name, w.email AS witnessed_by_email,
+      p.title AS protocol_title, p.status AS protocol_status
+    FROM notebook_entries e LEFT JOIN members w ON w.id = e.witnessed_by LEFT JOIN protocols p ON p.id = e.protocol_id
+    WHERE e.id = ${id} AND e.lab_id = ${me.lab_id}`;
+  if (!e) notFound();
+  if (!canOpenFolder(me, e.student_id)) deny("Only this student, the PI and lab admins can open this notebook");
+  return e;
+}
+async function nbClean(me, studentId, body, cur = {}) {
+  const out = {};
+  for (const [f, max] of Object.entries(NB_TEXT)) if (f in body) out[f] = body[f] == null ? null : String(body[f]).slice(0, max);
+  if ("title" in out && !String(out.title || "").trim()) throw new HttpError(400, "Give the entry a title");
+  if ("entry_date" in body) {
+    if (!DATE_ONLY.test(body.entry_date || "")) throw new HttpError(400, "Choose the date of the work");
+    out.entry_date = body.entry_date;
+  }
+  if ("tags" in body) out.tags = [...new Set((Array.isArray(body.tags) ? body.tags : String(body.tags || "").split(","))
+    .map((t) => String(t).trim().toLowerCase().slice(0, 40)).filter(Boolean))].slice(0, 12);
+  if ("protocol_id" in body) {
+    if (!body.protocol_id) { out.protocol_id = null; out.protocol_version = null; }
+    else {
+      const p = await getProtocol(Number(body.protocol_id), me.lab_id);
+      if (!p || !canView(me, p)) throw new HttpError(400, "That protocol isn't available");
+      out.protocol_id = p.id; out.protocol_version = p.version;
+    }
+  }
+  if ("file_ids" in body) {
+    const ids = (Array.isArray(body.file_ids) ? body.file_ids : []).map(Number).filter(Number.isInteger).slice(0, 50);
+    const ok = ids.length ? await sql`SELECT id FROM student_files WHERE id = ANY(${ids}::int[]) AND lab_id = ${me.lab_id} AND student_id = ${studentId} AND complete` : [];
+    out.file_ids = ok.map((r) => r.id);
+  }
+  return out;
+}
+async function nbLinkMedia(me, e) {
+  const ids = nbMediaIds(e);
+  if (ids.length) await sql`UPDATE media SET notebook_entry_id = ${e.id} WHERE id = ANY(${ids}::int[]) AND owner_id = ${me.id} AND lab_id = ${me.lab_id} AND notebook_entry_id IS NULL AND protocol_id IS NULL`;
+}
+
+// Notebooks in the lab: staff see everyone's, a student sees their own.
+route("GET", "/notebooks", async ({ me }) => {
+  const rows = await sql`
+    SELECT m.id, m.email, m.full_name, lm.role, lm.position, lm.active,
+      COUNT(e.id)::int AS entries, COUNT(e.id) FILTER (WHERE e.status = 'draft')::int AS drafts,
+      COUNT(e.id) FILTER (WHERE e.status = 'signed' AND e.witnessed_at IS NULL)::int AS to_witness,
+      MAX(e.entry_date)::text AS last_entry
+    FROM lab_members lm JOIN members m ON m.id = lm.member_id
+    LEFT JOIN notebook_entries e ON e.lab_id = lm.lab_id AND e.student_id = m.id
+    WHERE lm.lab_id = ${me.lab_id} AND lm.role <> 'owner' AND (${isLabStaff(me)} OR m.id = ${me.id})
+    GROUP BY m.id, m.email, m.full_name, lm.role, lm.position, lm.active
+    ORDER BY lm.active DESC, MAX(e.entry_date) DESC NULLS LAST, m.full_name NULLS LAST`;
+  return json(rows);
+});
+
+route("GET", "/notebooks/:member", async ({ me, params, query }) => {
+  if (!canOpenFolder(me, params.member)) deny("Only this student, the PI and lab admins can open this notebook");
+  const owner = await folderOwner(me.lab_id, params.member);
+  if (!owner) notFound();
+  const q = String(query.get("q") || "").trim().slice(0, 100);
+  const like = `%${q}%`;
+  const entries = await sql`
+    SELECT e.id, e.entry_date::text AS entry_date, e.title, e.project, e.tags, e.status, e.signed_at, e.witnessed_at, e.protocol_id,
+      p.title AS protocol_title, e.updated_at,
+      left(regexp_replace(coalesce(e.objective, '') || ' ' || regexp_replace(coalesce(e.activities, ''), '<[^>]+>', ' ', 'g'), '\s+', ' ', 'g'), 220) AS preview,
+      (SELECT COUNT(*)::int FROM notebook_addenda a WHERE a.entry_id = e.id) AS addenda
+    FROM notebook_entries e LEFT JOIN protocols p ON p.id = e.protocol_id
+    WHERE e.lab_id = ${me.lab_id} AND e.student_id = ${params.member}
+      AND (${q} = '' OR e.title ILIKE ${like} OR e.project ILIKE ${like} OR e.objective ILIKE ${like} OR e.activities ILIKE ${like}
+           OR e.observations ILIKE ${like} OR e.next_steps ILIKE ${like} OR ${q.toLowerCase()} = ANY(e.tags))
+    ORDER BY e.entry_date DESC, e.id DESC LIMIT 500`;
+  const projects = (await sql`SELECT DISTINCT project FROM notebook_entries WHERE lab_id = ${me.lab_id} AND student_id = ${params.member} AND project IS NOT NULL ORDER BY project`).map((r) => r.project);
+  return json({ owner, entries, projects, staff: isLabStaff(me), mine: me.id === params.member });
+});
+
+// New entry: blank, from a protocol, or copied from an earlier entry. Only the student writes their own notebook.
+route("POST", "/notebooks/:member/entries", async ({ me, params, body }) => {
+  if (me.id !== params.member) deny("Only the student writes entries in their notebook. You can comment on and witness entries.");
+  let base = {};
+  if (body.from_entry) {
+    const src = await nbEntry(me, Number(body.from_entry));
+    if (src.student_id !== me.id) deny();
+    base = { title: src.title, project: src.project, objective: src.objective, activities: src.activities, protocol_id: src.protocol_id, tags: src.tags };
+  } else if (body.from_protocol) {
+    const p = await getProtocol(Number(body.from_protocol), me.lab_id);
+    if (!p || !canView(me, p)) return err("That protocol isn't available");
+    const sec = (h, t) => (t ? `<h3>${h}</h3>${t}` : "");
+    base = { title: p.title, project: p.project, objective: p.objective, protocol_id: p.id,
+      activities: [sec("Materials", p.materials), sec("Equipment", p.equipment), sec("Procedure followed", p.steps),
+        "<h3>Changes from the protocol</h3><p></p>"].join("") };
+  }
+  const v = await nbClean(me, me.id, { entry_date: body.entry_date, title: body.title || base.title || "Untitled entry", ...base,
+    ...Object.fromEntries(Object.entries(body).filter(([k]) => ["project", "objective", "tags"].includes(k) && body[k] != null && body[k] !== "")) });
+  const [e] = await sql`
+    INSERT INTO notebook_entries (lab_id, student_id, entry_date, title, project, protocol_id, protocol_version, objective, activities, tags)
+    VALUES (${me.lab_id}, ${me.id}, ${v.entry_date}, ${v.title}, ${v.project ?? null}, ${v.protocol_id ?? null}, ${v.protocol_version ?? null},
+            ${v.objective ?? null}, ${v.activities ?? null}, ${v.tags ?? []})
+    RETURNING id`;
+  await log(me, "notebook_entry_created", "notebook", e.id, v.title);
+  return json({ id: e.id }, 201);
+});
+
+route("GET", "/notebook/:id", async ({ me, params, query }) => {
+  const e = await nbEntry(me, params.id);
+  const owner = await folderOwner(me.lab_id, e.student_id);
+  const addenda = await sql`SELECT a.id, a.kind, a.body, a.created_at, a.author_id, m.full_name AS author_name, m.email AS author_email
+    FROM notebook_addenda a LEFT JOIN members m ON m.id = a.author_id WHERE a.entry_id = ${e.id} ORDER BY a.id`;
+  const files = e.file_ids.length ? await sql`SELECT id, filename, content_type, size, subfolder FROM student_files WHERE id = ANY(${e.file_ids}::int[]) AND complete` : [];
+  // Inventory this student logged on the day of the entry (in their time zone).
+  let tz = String(query.get("tz") || "UTC");
+  try { new Intl.DateTimeFormat("en", { timeZone: tz }); } catch { tz = "UTC"; }
+  const usage = await sql`SELECT t.change, t.reason, t.created_at, i.name, i.unit FROM inventory_transactions t JOIN inventory_items i ON i.id = t.item_id
+    WHERE i.lab_id = ${me.lab_id} AND t.member_id = ${e.student_id} AND t.change < 0 AND (t.created_at AT TIME ZONE ${tz})::date = ${e.entry_date}::date ORDER BY t.created_at`;
+  const [prev] = await sql`SELECT id FROM notebook_entries WHERE lab_id = ${me.lab_id} AND student_id = ${e.student_id} AND (entry_date, id) < (${e.entry_date}::date, ${e.id}) ORDER BY entry_date DESC, id DESC LIMIT 1`;
+  const [next] = await sql`SELECT id FROM notebook_entries WHERE lab_id = ${me.lab_id} AND student_id = ${e.student_id} AND (entry_date, id) > (${e.entry_date}::date, ${e.id}) ORDER BY entry_date, id LIMIT 1`;
+  return json({ ...e, owner, addenda, files, usage, prev_id: prev?.id || null, next_id: next?.id || null,
+    can_edit: me.id === e.student_id && e.status === "draft", can_witness: isLabStaff(me) && e.status === "signed" && !e.witnessed_at && me.id !== e.student_id,
+    staff: isLabStaff(me), mine: me.id === e.student_id });
+});
+
+route("PUT", "/notebook/:id", async ({ me, params, body }) => {
+  const e = await nbEntry(me, params.id);
+  if (me.id !== e.student_id) deny("Only the student edits their notebook entries");
+  if (e.status !== "draft") return err("This entry is signed, so it can't be changed. Add an addendum instead.", 409);
+  const v = await nbClean(me, e.student_id, body, e);
+  const n = { ...e, ...v };
+  await sql`UPDATE notebook_entries SET entry_date = ${n.entry_date}, title = ${n.title}, project = ${n.project}, protocol_id = ${n.protocol_id},
+    protocol_version = ${n.protocol_version}, objective = ${n.objective}, activities = ${n.activities}, observations = ${n.observations},
+    next_steps = ${n.next_steps}, tags = ${n.tags}, file_ids = ${n.file_ids}, updated_at = NOW() WHERE id = ${e.id}`;
+  await nbLinkMedia(me, n);
+  return json({ ok: true });
+});
+
+route("POST", "/notebook/:id/sign", async ({ me, params }) => {
+  const e = await nbEntry(me, params.id);
+  if (me.id !== e.student_id) deny("Only the student signs their own entries");
+  if (e.status === "signed") return json({ ok: true });
+  if (!String(e.activities || "").replace(/<[^>]+>/g, "").trim() && !String(e.observations || "").replace(/<[^>]+>/g, "").trim())
+    return err("Write what you did or observed before signing");
+  await sql`UPDATE notebook_entries SET status = 'signed', signed_at = NOW(), updated_at = NOW() WHERE id = ${e.id}`;
+  await log(me, "notebook_entry_signed", "notebook", e.id, e.title);
+  return json({ ok: true });
+});
+
+route("POST", "/notebook/:id/witness", async ({ me, params }) => {
+  const e = await nbEntry(me, params.id);
+  if (!isLabStaff(me)) deny("Only the PI or a lab admin can witness entries");
+  if (me.id === e.student_id) deny("You can't witness your own entry");
+  if (e.status !== "signed") return err("The student signs the entry first");
+  if (e.witnessed_at) return json({ ok: true });
+  await sql`UPDATE notebook_entries SET witnessed_by = ${me.id}, witnessed_at = NOW() WHERE id = ${e.id}`;
+  await log(me, "notebook_entry_witnessed", "notebook", e.id, e.title);
+  return json({ ok: true });
+});
+
+route("POST", "/notebook/:id/addenda", async ({ me, params, body }) => {
+  const e = await nbEntry(me, params.id);
+  const text = String(body.body || "").trim();
+  if (!text) return err("Write the addendum first");
+  if (text.length > 8000) return err("Please keep it under 8,000 characters");
+  const kind = me.id === e.student_id ? "addendum" : "comment";
+  const [a] = await sql`INSERT INTO notebook_addenda (entry_id, author_id, kind, body) VALUES (${e.id}, ${me.id}, ${kind}, ${text}) RETURNING id`;
+  await log(me, kind === "addendum" ? "notebook_addendum" : "notebook_comment", "notebook", e.id, e.title);
+  return json({ id: a.id }, 201);
+});
+
+route("DELETE", "/notebook/:id", async ({ me, params }) => {
+  const e = await nbEntry(me, params.id);
+  if (me.id !== e.student_id) deny("Only the student can delete their own draft entries");
+  if (e.status !== "draft") return err("Signed entries are part of the record and can't be deleted", 409);
+  await sql`DELETE FROM notebook_entries WHERE id = ${e.id}`;
+  return json({ ok: true });
+});
 
 route("GET", "/folders", async ({ me }) => {
   if (!isLabStaff(me)) {

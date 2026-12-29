@@ -282,6 +282,53 @@ r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" i
   await call(PI, "POST", `/platform/labs/${LAB1}/limits`, { storage_limit_mb: 2048, ai_monthly_limit: 1000 });
   r = await call(ST, "DELETE", `/student-files/${fid}`, undefined, L); ok(r.s === 200, "student removes own fresh upload");
 }
+// --- lab notebooks ---
+{
+  const L = LAB1;
+  r = await call(PI, "POST", "/protocols", { title: "Biochar pyrolysis", objective: "Make biochar", materials: "<p>Rice husk</p>", steps: "<ol><li>Dry</li><li>Heat to 500 °C</li></ol>", project: "Biochar", submit: true }, L);
+  const nbp = r.j.id;
+  await call(PI, "POST", `/protocols/${nbp}/review`, { decision: "approved" }, L);
+  r = await call(ST, "POST", "/notebooks/u-st/entries", { entry_date: "2026-12-29", from_protocol: nbp }, L);
+  ok(r.s === 201, "student starts an entry from an approved protocol"); const e1 = r.j.id;
+  r = await call(ST, "GET", `/notebook/${e1}?tz=America/New_York`, undefined, L);
+  ok(r.j.title === "Biochar pyrolysis" && r.j.protocol_id === nbp && /Heat to 500/.test(r.j.activities) && /Changes from the protocol/.test(r.j.activities) && r.j.can_edit, "entry pre-filled from the protocol and linked to it");
+  r = await call(PI, "POST", "/notebooks/u-st/entries", { entry_date: "2026-12-29", title: "x" }, L); ok(r.s === 403, "PI can't write in a student's notebook");
+  r = await call(ST3, "GET", `/notebook/${e1}`, undefined, L); ok(r.s === 403, "another student can't open it");
+  r = await call(P2, "GET", `/notebook/${e1}`);  ok([403, 404, 409].includes(r.s), "another lab can't open it");
+  r = await call(ST, "PUT", `/notebook/${e1}`, { entry_date: "29/12/2026" }, L); ok(r.s === 400, "bad date rejected");
+  r = await call(ST, "PUT", `/notebook/${e1}`, { observations: "<p>Yield 31%, black powder</p>", tags: "Biochar, yield, biochar", next_steps: "Run BET" }, L); ok(r.s === 200, "student writes observations");
+  r = await call(ST, "GET", "/notebooks/u-st?q=yield", undefined, L); ok(r.j.entries.length === 1 && r.j.entries[0].tags.join() === "biochar,yield", "search by text; tags tidied");
+  // inventory used that day appears on the entry
+  r = await call(ST, "POST", "/inventory", { name: "Nitrogen gas", category: "Chemicals & reagents", quantity: 10, unit: "L" }, L); const gas = r.j.id;
+  await call(ST, "POST", `/inventory/${gas}/adjust`, { change: -2, reason: "Pyrolysis purge" }, L);
+  r = await call(ST, "GET", `/notebook/${e1}?tz=UTC`, undefined, L);
+  const today = new Date().toISOString().slice(0, 10);
+  if (today === "2026-12-29") ok(r.j.usage.some((u) => u.name === "Nitrogen gas"), "inventory used that day listed");
+  await call(ST, "PUT", `/notebook/${e1}`, { entry_date: today }, L);
+  r = await call(ST, "GET", `/notebook/${e1}?tz=UTC`, undefined, L); ok(r.j.usage.some((u) => u.name === "Nitrogen gas" && Number(u.change) === -2), "inventory used on the entry's day listed");
+  // sign, lock, addendum, witness
+  r = await call(PI, "POST", `/notebook/${e1}/sign`, {}, L); ok(r.s === 403, "only the student signs");
+  r = await call(ST, "POST", `/notebook/${e1}/sign`, {}, L); ok(r.s === 200, "student signs");
+  r = await call(ST, "PUT", `/notebook/${e1}`, { title: "changed" }, L); ok(r.s === 409, "signed entry is locked");
+  r = await call(ST, "DELETE", `/notebook/${e1}`, undefined, L); ok(r.s === 409, "signed entry can't be deleted");
+  r = await call(ST, "POST", `/notebook/${e1}/addenda`, { body: "Correction: furnace was at 480 °C" }, L); ok(r.s === 201, "student adds an addendum");
+  r = await call(ST3, "POST", `/notebook/${e1}/witness`, {}, L); ok(r.s === 403, "students can't witness");
+  r = await call(PI, "POST", `/notebook/${e1}/addenda`, { body: "Good. Repeat at 600 °C." }, L); ok(r.s === 201, "PI comments");
+  r = await call(PI, "POST", `/notebook/${e1}/witness`, {}, L); ok(r.s === 200, "PI witnesses");
+  r = await call(ST, "GET", `/notebook/${e1}`, undefined, L);
+  ok(r.j.witnessed_at && r.j.addenda.map((a) => a.kind).join() === "addendum,comment" && !r.j.can_edit, "witnessed; addendum and comment kept in order");
+  // copy an earlier entry, draft delete
+  r = await call(ST, "POST", "/notebooks/u-st/entries", { entry_date: today, from_entry: e1 }, L); const e2 = r.j.id;
+  r = await call(ST, "GET", `/notebook/${e2}`, undefined, L); ok(r.j.status === "draft" && r.j.title === "Biochar pyrolysis" && !r.j.observations && r.j.prev_id === e1, "copy of an earlier entry starts as a fresh draft");
+  r = await call(ST, "POST", `/notebook/${e2}/sign`, {}, L); ok(r.s === 200, "copied entry with activities can be signed");
+  r = await call(ST, "POST", "/notebooks/u-st/entries", { entry_date: today, title: "Empty" }, L); const e3 = r.j.id;
+  r = await call(ST, "POST", `/notebook/${e3}/sign`, {}, L); ok(r.s === 400, "can't sign an empty entry");
+  r = await call(ST, "DELETE", `/notebook/${e3}`, undefined, L); ok(r.s === 200, "draft deleted");
+  r = await call(PI, "GET", "/notebooks", undefined, L); const row = r.j.find((x) => x.id === "u-st");
+  ok(row.entries === 2 && row.to_witness === 1, "PI's overview counts entries and ones to witness");
+  r = await call(ST3, "GET", "/notebooks", undefined, L); ok(r.j.length === 1 && r.j[0].id === "u-st3", "student sees only their own notebook");
+  r = await call(PI, "GET", "/notebooks/u-st", undefined, L); ok(r.j.projects.includes("Biochar"), "projects listed");
+}
 // --- messages ---
 {
   const L = LAB1;

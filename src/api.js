@@ -102,4 +102,9 @@ export const ACTION_LABELS = {
   student_file_deleted: "deleted lab file",
   channel_created: "created channel",
   announcement_sent: "sent announcement",
+  notebook_entry_created: "started notebook entry",
+  notebook_entry_signed: "signed notebook entry",
+  notebook_entry_witnessed: "witnessed notebook entry",
+  notebook_addendum: "added an addendum to",
+  notebook_comment: "commented on notebook entry",
 };

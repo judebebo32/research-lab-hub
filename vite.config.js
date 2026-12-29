@@ -11,6 +11,9 @@ function webManifest(name) {
     start_url: "/?source=app",
     scope: "/",
     display: "standalone",
+    display_override: ["standalone", "minimal-ui"],
+    // On a computer, opening the app again (or a link to it) focuses the window that is already open.
+    launch_handler: { client_mode: ["focus-existing", "auto"] },
     orientation: "any",
     background_color: "#f6f5f1",
     theme_color: "#1f4d3a",
@@ -20,10 +23,18 @@ function webManifest(name) {
       { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
       { src: "/icons/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
     ],
+    // Shown in the install dialog: "wide" on computers, "narrow" on phones.
+    screenshots: [
+      { src: "/screenshots/dashboard.jpg", sizes: "1400x984", type: "image/jpeg", form_factor: "wide", label: "Lab dashboard" },
+      { src: "/screenshots/protocol-review.jpg", sizes: "1400x1230", type: "image/jpeg", form_factor: "wide", label: "Protocol review and version history" },
+      { src: "/screenshots/inventory.jpg", sizes: "1400x984", type: "image/jpeg", form_factor: "wide", label: "Inventory with usage logging" },
+      { src: "/screenshots/mobile-narrow.jpg", sizes: "780x1690", type: "image/jpeg", form_factor: "narrow", label: "The app on a phone" },
+    ],
     shortcuts: [
       { name: "New protocol", url: "/protocols/new", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
       { name: "Inventory", url: "/inventory", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
       { name: "Protocols", url: "/protocols", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
+      { name: "Messages", url: "/messages", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
     ],
   };
   return {

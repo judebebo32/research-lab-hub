@@ -393,11 +393,11 @@ a.powered-netlify { color: var(--muted); text-decoration: underline; }
 .get-app { margin: 3rem 0 0; text-align: center; }
 .get-app h2 { font-size: 1.7rem; margin-bottom: .5rem; }
 .get-app .small-lead { max-width: 720px; margin: 0 auto 1.4rem; color: #3b443f; }
-.app-steps { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; text-align: left; }
+.app-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; text-align: left; }
 .app-card h3 { font-size: 1.15rem; }
 .app-card ol { padding-left: 1.3rem; margin: .4rem 0 .8rem; }
 .app-card li { margin-bottom: .45rem; line-height: 1.5; }
-@media (max-width: 860px) { .app-steps { grid-template-columns: 1fr; } }
+@media (max-width: 960px) { .app-steps { grid-template-columns: 1fr; } }
 
 /* protocol search */
 .toolbar input.protocol-search { flex: 1 1 380px; font-size: .95rem; padding: .65rem .8rem; }

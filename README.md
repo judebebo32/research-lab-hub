@@ -75,7 +75,7 @@ Built by [Jude Okolie](https://judeokolie.com), a faculty member who runs a rese
 - PIs can rename their lab and its short name at any time.
 
 **Works on phones**
-- Installable as an app on iPhone and Android (Add to Home Screen / Install app), with its own icon, full-screen view and quick shortcuts.
+- Installable as an app on iPhone and Android (Add to Home Screen / Install app) and on Windows, Mac and Linux (Chrome or Edge install icon, or Safari → Add to Dock), with its own icon and window and quick shortcuts.
 - For privacy, lab data is never cached on the device; only the app's own code and icons are.
 
 **Backups**

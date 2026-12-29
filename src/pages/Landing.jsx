@@ -1,5 +1,5 @@
 import { PLATFORM_NAME } from "../config.js";
-import { InstallButton } from "../install.jsx";
+import { InstallButton, isDesktop } from "../install.jsx";
 
 const REPO = "https://github.com/judebebo32/research-lab-hub";
 
@@ -46,7 +46,7 @@ export default function Landing({ onSignIn, onSignUp }) {
           <button className="ghost" onClick={onSignIn}>Sign in</button>
           <a className="btn ghost" href={REPO} target="_blank" rel="noreferrer">View the source on GitHub</a>
         </div>
-        <div className="row hero-cta"><InstallButton className="secondary" label="📲 Install on your phone" /></div>
+        <div className="row hero-cta"><InstallButton className="secondary" label={isDesktop() ? "💻 Install the desktop app" : "📲 Install on your phone"} /></div>
         <p className="muted small">Students: use the invitation link from your PI. Professors: create an account and request a lab space; requests are reviewed by the platform admin.</p>
       </section>
 
@@ -112,10 +112,10 @@ export default function Landing({ onSignIn, onSignUp }) {
 
       <section className="get-app" id="get-the-app">
         <p className="eyebrow">Get the app</p>
-        <h2>Use it on your phone, at the bench</h2>
+        <h2>On your phone at the bench, and on your desktop</h2>
         <p className="lead small-lead">
-          No app store needed. Add {PLATFORM_NAME} to your home screen and it opens full screen like any other app, with its own icon,
-          always up to date. It's free, and for privacy no lab data is stored on the phone.
+          No app store needed. Install {PLATFORM_NAME} on your phone or computer and it opens in its own window like any other app, with its own icon,
+          always up to date. It's free, and for privacy no lab data is stored on the device.
         </p>
         <div className="app-steps">
           <div className="card app-card">
@@ -136,10 +136,19 @@ export default function Landing({ onSignIn, onSignUp }) {
               <li>Choose <strong>Install app</strong> (or <strong>Add to Home screen</strong>).</li>
               <li>Tap <strong>Install</strong>. Long-press the icon for shortcuts to <em>New protocol</em> and <em>Inventory</em>.</li>
             </ol>
-            <p className="muted small">On a computer, Chrome and Edge show an install icon at the right end of the address bar.</p>
+          </div>
+          <div className="card app-card">
+            <h3><span aria-hidden>💻</span> Windows, Mac & Linux</h3>
+            <ol>
+              <li>Open <strong>{typeof window !== "undefined" ? window.location.host : "this site"}</strong> in <strong>Chrome</strong> or <strong>Edge</strong>.</li>
+              <li>Click the install icon <span className="kbd">⊕</span> at the right end of the address bar.</li>
+              <li>Click <strong>Install</strong>. Lab Hub opens in its own window.</li>
+              <li>Find it in the Start menu, Dock or Launchpad, and pin it to your taskbar or Dock.</li>
+            </ol>
+            <p className="muted small">On a Mac with Safari: <strong>File → Add to Dock</strong> (macOS Sonoma or later). Firefox can't install web apps.</p>
           </div>
         </div>
-        <div className="row hero-cta"><InstallButton label="📲 Install on this device" /></div>
+        <div className="row hero-cta"><InstallButton label={isDesktop() ? "💻 Install on this computer" : "📲 Install on this device"} /></div>
         <p className="muted small center">After installing, open the app and sign in with your usual email and password. Students: use your PI's invitation link first.</p>
       </section>
 

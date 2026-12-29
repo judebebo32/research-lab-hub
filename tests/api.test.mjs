@@ -341,6 +341,16 @@ r = await call(PI, "GET", "/platform/labs"); ok(r.j.every((l) => !("protocols" i
   r = await call(ST3, "GET", "/notebooks", undefined, L); ok(r.j.length === 1 && r.j[0].id === "u-st3", "student sees only their own notebook");
   r = await call(PI, "GET", "/notebooks/u-st", undefined, L); ok(r.j.projects.includes("Biochar"), "projects listed");
 }
+// --- usernames ---
+{
+  r = await call(PI, "PUT", "/me", { username: "a b" }); ok(r.s === 400, "bad username rejected");
+  r = await call(PI, "PUT", "/me", { show_as: "username" }); ok(r.s === 400, "need a username before showing it");
+  r = await call(PI, "PUT", "/me", { username: "@JOkolie", show_as: "username" }); ok(r.s === 200, "username saved");
+  r = await call(PI, "GET", "/me"); ok(r.j.username === "JOkolie" && r.j.show_as === "username", "username and choice returned");
+  r = await call(ST, "PUT", "/me", { username: "jokolie" }); ok(r.s === 409, "usernames are unique (any case)");
+  r = await call(PI, "PUT", "/me", { full_name: "Jude Okolie" }); r = await call(PI, "GET", "/me"); ok(r.j.username === "JOkolie" && r.j.full_name === "Jude Okolie", "changing the name keeps the username");
+  r = await call(PI, "PUT", "/me", { username: "" }); r = await call(PI, "GET", "/me"); ok(!r.j.username && r.j.show_as === "name", "removing the username goes back to the name");
+}
 // --- messages ---
 {
   const L = LAB1;

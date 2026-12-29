@@ -40,7 +40,11 @@ export const yearOfDate = (d) => (DATE_ONLY.test(String(d || "")) ? Number(Strin
 export const fmtDateTime = (d) =>
   d ? new Date(d).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—";
 export const isoDate = (d) => (d ? String(d).slice(0, 10) : "");
-export const who = (r) => r?.full_name || r?.author_name || r?.email || r?.author_email || "Unknown";
+// How a person is shown: their username if they chose that, else their name, else their email.
+export const who = (r) => (r?.show_as === "username" && r?.username ? r.username
+  : r?.full_name || r?.author_name || r?.username || r?.email || r?.author_email || "Unknown");
+// Role tag for a lab member: the PI (lab owner), lab admins, and everyone else by their position.
+export const roleLabel = (role, position) => (role === "owner" ? "PI" : role === "admin" ? "Admin" : position || "Student");
 
 export function downloadCSV(filename, rows, columns) {
   const esc = (v) => {

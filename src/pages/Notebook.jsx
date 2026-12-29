@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMe } from "../App.jsx";
-import { api, fmtDate, fmtDateTime, who } from "../api.js";
+import { api, fmtDate, fmtDateTime, who, roleLabel } from "../api.js";
 import { useApi, Loading, ErrorMsg, PageHead, Empty, Modal } from "../ui.jsx";
 import { RichText, fmtBytes } from "../media.jsx";
 import RichEditor from "../RichEditor.jsx";
@@ -39,15 +39,15 @@ function AllNotebooks() {
   const { me } = useMe();
   const own = (data || []).find((f) => f.id === me.id);
   const others = (data || []).filter((f) => f.id !== me.id);
-  const rows = others.filter((f) => !q || `${f.full_name || ""} ${f.email} ${f.position || ""}`.toLowerCase().includes(q.toLowerCase()));
+  const rows = others.filter((f) => !q || `${f.full_name || ""} ${f.username || ""} ${f.email} ${f.position || ""}`.toLowerCase().includes(q.toLowerCase()));
   const waiting = others.reduce((n, r) => n + r.to_witness, 0);
   return (
     <>
       <PageHead title="Lab notebooks" sub="Each member's dated record of what they did, observed and found. Only they, the PI and lab admins can read it." />
       <Link to={`/notebook/person/${encodeURIComponent(me.id)}`} className="card own-notebook">
         <span className="own-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M6 3h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6z" /><path d="M6 3v18M3.5 7H6M3.5 12H6M3.5 17H6M10 8h5M10 12h5" /></svg></span>
-        <span className="own-text"><strong>My lab notebook</strong>
-          <span className="small muted">{own?.entries ? `${own.entries} ${own.entries === 1 ? "entry" : "entries"}${own.last_entry ? ` · last on ${dayLabel(own.last_entry)}` : ""}` : "Keep your own dated record of experiments, ideas and lab work."}{me.role === "owner" ? " Private to you." : ""}</span>
+        <span className="own-text"><strong>My lab notebook <span className={`role-tag ${me.role}`}>{roleLabel(me.role)}</span></strong>
+          <span className="small muted">{own?.entries ? `${own.entries} ${own.entries === 1 ? "entry" : "entries"}${own.last_entry ? ` · last on ${dayLabel(own.last_entry)}` : ""}` : "Keep your own dated record of experiments, ideas and lab work."}{me.role === "owner" ? " · Private to you." : ""}</span>
         </span>
         <span className="btn small">Open</span>
       </Link>
@@ -62,7 +62,7 @@ function AllNotebooks() {
             <tbody>
               {rows.map((f) => (
                 <tr key={f.id} className={`clickable ${f.active ? "" : "inactive"}`} onClick={() => nav(`/notebook/person/${encodeURIComponent(f.id)}`)}>
-                  <td><span className="strong">{f.full_name || f.email}</span><div className="small muted">{f.role === "admin" ? "Admin" : f.position || "Student"}{f.active ? "" : " · inactive"}</div></td>
+                  <td><span className="strong">{who(f)}</span> <span className={`role-tag ${f.role}`}>{roleLabel(f.role, f.role === "student" ? f.position : null)}</span>{f.active ? "" : <div className="small muted">inactive</div>}</td>
                   <td>{f.entries}</td>
                   <td>{f.drafts}</td>
                   <td>{f.to_witness ? <span className="badge warn">{f.to_witness}</span> : "—"}</td>
@@ -97,7 +97,7 @@ function NotebookList({ memberId }) {
   return (
     <>
       {staff && <p className="small"><Link to="/notebook">← All lab notebooks</Link></p>}
-      <PageHead title={mine ? "My lab notebook" : `${owner ? owner.full_name || owner.email : "Student"}'s lab notebook`}
+      <PageHead title={<>{mine ? "My lab notebook" : `${owner ? who(owner) : "Member"}'s lab notebook`}{owner && <span className={`role-tag ${owner.role} title-tag`}>{roleLabel(owner.role, owner.role === "student" ? owner.position : null)}</span>}</>}
         sub={mine ? (me.role === "owner" ? "Your own dated record of experiments, ideas and lab work. Private to you: lab admins can't open it." : me.role === "admin" ? "Your own dated record of lab work. Sign each entry when it's complete; the PI can read and witness it." : "A dated record of what you did, observed and found. Sign each entry when it's complete; your PI can then witness it.") : "Private to this person, the PI and lab admins. Entries are written and signed by the notebook's owner."}>
         {mine && <button onClick={() => setCreating(true)}>+ New entry</button>}
       </PageHead>
@@ -225,7 +225,7 @@ function Entry({ id }) {
           <div>
             <div className="nb-head-date">{dayLabel(e.entry_date)}{e.project ? ` · ${e.project}` : ""}</div>
             <h1>{e.title}</h1>
-            <div className="small muted">{who(e.owner)}{e.protocol_id && <> · Protocol: <Link to={`/protocols/${e.protocol_id}`}>{e.protocol_title || "removed"}</Link>{e.protocol_version ? ` (v${e.protocol_version})` : ""}</>}</div>
+            <div className="small muted">{who(e.owner)} <span className={`role-tag ${e.owner?.role}`}>{roleLabel(e.owner?.role, e.owner?.role === "student" ? e.owner?.position : null)}</span>{e.protocol_id && <> · Protocol: <Link to={`/protocols/${e.protocol_id}`}>{e.protocol_title || "removed"}</Link>{e.protocol_version ? ` (v${e.protocol_version})` : ""}</>}</div>
           </div>
           <Status e={e} />
         </header>
@@ -246,7 +246,7 @@ function Entry({ id }) {
         {e.tags?.length > 0 && <div className="nb-tags">{e.tags.map((t) => <span key={t} className="tag">#{t}</span>)}</div>}
         <footer className="nb-sign small">
           {e.signed_at ? <div>Signed by {who(e.owner)} on {fmtDateTime(e.signed_at)}</div> : <div className="muted">Not signed yet.</div>}
-          {e.witnessed_at && <div>Witnessed by {who({ full_name: e.witnessed_by_name, email: e.witnessed_by_email })} on {fmtDateTime(e.witnessed_at)}</div>}
+          {e.witnessed_at && <div>Witnessed by {who({ full_name: e.witnessed_by_name, email: e.witnessed_by_email, username: e.witnessed_by_username, show_as: e.witnessed_by_show_as })} on {fmtDateTime(e.witnessed_at)}</div>}
         </footer>
       </article>
       {msg && <p className="ok no-print">{msg}</p>}
@@ -280,12 +280,12 @@ function Addenda({ e, onAdded }) {
       {e.addenda.length === 0 && <p className="small muted">{e.mine ? "Signed entries can't be edited. Add corrections or later results here; they're dated and kept with the entry." : "Leave feedback for the student. Comments are dated and kept with the entry."}</p>}
       {e.addenda.map((a) => (
         <div key={a.id} className={`nb-addendum ${a.kind}`}>
-          <div className="small muted"><strong>{a.kind === "comment" ? "Comment" : "Addendum"}</strong> · {who({ full_name: a.author_name, email: a.author_email })} · {fmtDateTime(a.created_at)}</div>
+          <div className="small muted"><strong>{a.kind === "comment" ? "Comment" : "Addendum"}</strong> · {who({ full_name: a.author_name, email: a.author_email, username: a.username, show_as: a.show_as })} {a.role && <span className={`role-tag ${a.role}`}>{roleLabel(a.role)}</span>} · {fmtDateTime(a.created_at)}</div>
           <p className="pre">{a.body}</p>
         </div>
       ))}
       <form className="form no-print" onSubmit={add}>
-        <textarea rows={3} value={text} onChange={(ev) => setText(ev.target.value)} placeholder={e.mine ? "Correction or later result, e.g. Furnace was actually at 480 °C." : "Your comment for the student"} aria-label={label} />
+        <textarea rows={3} value={text} onChange={(ev) => setText(ev.target.value)} placeholder={e.mine ? "Correction or later result, e.g. Furnace was actually at 480 °C." : `Your comment for ${who(e.owner)}`} aria-label={label} />
         <ErrorMsg error={err} />
         <div className="row end"><button disabled={!text.trim()}>{label}</button></div>
       </form>

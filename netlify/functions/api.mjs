@@ -65,7 +65,7 @@ async function currentUser() {
       full_name = COALESCE(members.full_name, EXCLUDED.full_name),
       is_platform_admin = ${platformAdmin},
       last_seen = NOW()
-    RETURNING id, email, full_name, is_platform_admin, active, created_at, last_seen`;
+    RETURNING id, email, full_name, username, show_as, is_platform_admin, active, created_at, last_seen`;
   if (!me.active) throw new HttpError(403, "Your account has been suspended");
   // Lab invitations waiting for this email become memberships.
   const grants = await sql`
@@ -202,8 +202,24 @@ route("PUT", "/lab/theme", async ({ me, body }) => {
   await setSetting(`labtheme:${me.lab_id}`, { theme });
   return json({ ok: true, theme });
 });
+const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,29}$/i;
 route("PUT", "/me", async ({ me, body }) => {
-  await sql`UPDATE members SET full_name = ${clean(body.full_name)} WHERE id = ${me.id}`;
+  if ("full_name" in body) await sql`UPDATE members SET full_name = ${clean(String(body.full_name || "").trim().slice(0, 120))} WHERE id = ${me.id}`;
+  if ("username" in body) {
+    const u = String(body.username || "").trim().replace(/^@/, "");
+    if (u && !USERNAME_RE.test(u)) return err("Usernames are 3–30 letters, numbers, dots, dashes or underscores, starting with a letter or number");
+    if (u) {
+      const [taken] = await sql`SELECT 1 FROM members WHERE lower(username) = lower(${u}) AND id <> ${me.id}`;
+      if (taken) return err("That username is taken. Try another.", 409);
+    }
+    await sql`UPDATE members SET username = ${u || null}, show_as = CASE WHEN ${!u} THEN 'name' ELSE show_as END WHERE id = ${me.id}`;
+  }
+  if ("show_as" in body) {
+    const s = body.show_as === "username" ? "username" : "name";
+    const [m] = await sql`SELECT username FROM members WHERE id = ${me.id}`;
+    if (s === "username" && !m?.username) return err("Choose a username first");
+    await sql`UPDATE members SET show_as = ${s} WHERE id = ${me.id}`;
+  }
   if (me.lab_id && "position" in body) {
     await sql`UPDATE lab_members SET position = ${clean(body.position)} WHERE lab_id = ${me.lab_id} AND member_id = ${me.id}`;
   }
@@ -1560,7 +1576,7 @@ const INLINE_TYPES = /^(image\/(png|jpeg|gif|webp)|application\/pdf|video\/(mp4|
 
 async function folderOwner(labId, memberId) {
   const [m] = await sql`
-    SELECT m.id, m.email, m.full_name, lm.role, lm.position, lm.active FROM lab_members lm JOIN members m ON m.id = lm.member_id
+    SELECT m.id, m.email, m.full_name, m.username, m.show_as, lm.role, lm.position, lm.active FROM lab_members lm JOIN members m ON m.id = lm.member_id
     WHERE lm.lab_id = ${labId} AND lm.member_id = ${memberId}`;
   return m;
 }
@@ -1579,7 +1595,7 @@ async function canOpenNotebook(me, personId) {
   return !!m && m.role !== "owner";
 }
 async function nbEntry(me, id) {
-  const [e] = await sql`SELECT e.*, e.entry_date::text AS entry_date, w.full_name AS witnessed_by_name, w.email AS witnessed_by_email,
+  const [e] = await sql`SELECT e.*, e.entry_date::text AS entry_date, w.full_name AS witnessed_by_name, w.email AS witnessed_by_email, w.username AS witnessed_by_username, w.show_as AS witnessed_by_show_as,
       p.title AS protocol_title, p.status AS protocol_status
     FROM notebook_entries e LEFT JOIN members w ON w.id = e.witnessed_by LEFT JOIN protocols p ON p.id = e.protocol_id
     WHERE e.id = ${id} AND e.lab_id = ${me.lab_id}`;
@@ -1620,14 +1636,14 @@ async function nbLinkMedia(me, e) {
 // Notebooks in the lab: staff see everyone's, a student sees their own.
 route("GET", "/notebooks", async ({ me }) => {
   const rows = await sql`
-    SELECT m.id, m.email, m.full_name, lm.role, lm.position, lm.active,
+    SELECT m.id, m.email, m.full_name, m.username, m.show_as, lm.role, lm.position, lm.active,
       COUNT(e.id)::int AS entries, COUNT(e.id) FILTER (WHERE e.status = 'draft')::int AS drafts,
       COUNT(e.id) FILTER (WHERE e.status = 'signed' AND e.witnessed_at IS NULL)::int AS to_witness,
       MAX(e.entry_date)::text AS last_entry
     FROM lab_members lm JOIN members m ON m.id = lm.member_id
     LEFT JOIN notebook_entries e ON e.lab_id = lm.lab_id AND e.student_id = m.id
     WHERE lm.lab_id = ${me.lab_id} AND (lm.role <> 'owner' OR m.id = ${me.id}) AND (${isLabStaff(me)} OR m.id = ${me.id})
-    GROUP BY m.id, m.email, m.full_name, lm.role, lm.position, lm.active
+    GROUP BY m.id, m.email, m.full_name, m.username, m.show_as, lm.role, lm.position, lm.active
     ORDER BY lm.active DESC, MAX(e.entry_date) DESC NULLS LAST, m.full_name NULLS LAST`;
   return json(rows);
 });
@@ -1682,7 +1698,8 @@ route("POST", "/notebooks/:member/entries", async ({ me, params, body }) => {
 route("GET", "/notebook/:id", async ({ me, params, query }) => {
   const e = await nbEntry(me, params.id);
   const owner = await folderOwner(me.lab_id, e.student_id);
-  const addenda = await sql`SELECT a.id, a.kind, a.body, a.created_at, a.author_id, m.full_name AS author_name, m.email AS author_email
+  const addenda = await sql`SELECT a.id, a.kind, a.body, a.created_at, a.author_id, m.full_name AS author_name, m.email AS author_email, m.username, m.show_as,
+      (SELECT role FROM lab_members WHERE lab_id = ${me.lab_id} AND member_id = a.author_id) AS role
     FROM notebook_addenda a LEFT JOIN members m ON m.id = a.author_id WHERE a.entry_id = ${e.id} ORDER BY a.id`;
   const files = e.file_ids.length ? await sql`SELECT id, filename, content_type, size, subfolder FROM student_files WHERE id = ANY(${e.file_ids}::int[]) AND complete` : [];
   // Inventory this student logged on the day of the entry (in their time zone).

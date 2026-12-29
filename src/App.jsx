@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { Routes, Route, NavLink, Navigate, useLocation } from "react-router-dom";
 import { getUser, logout, onAuthChange } from "@netlify/identity";
-import { api } from "./api.js";
+import { api, who } from "./api.js";
 import { PLATFORM_NAME, getLabId, setLabId } from "./config.js";
 import Login from "./pages/Login.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
@@ -195,7 +195,7 @@ export default function App() {
             </select>
           )}
           <NavLink to="/profile" className="me-chip">
-            {me.full_name || me.email}
+            <span className="me-name">{who(me)}</span>
             {roleLabel && <span className={`role-tag ${me.role}`}>{roleLabel}</span>}
           </NavLink>
         </header>

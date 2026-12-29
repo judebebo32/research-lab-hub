@@ -8,14 +8,17 @@ import { rememberChoice, applyTheme } from "../theme.js";
 
 export default function Profile() {
   const { me, reloadMe } = useMe();
-  const [f, setF] = useState({ full_name: me.full_name || "", position: me.position || "" });
+  const [f, setF] = useState({ full_name: me.full_name || "", username: me.username || "", show_as: me.show_as || "name", position: me.position || "" });
   const [pw, setPw] = useState("");
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
 
   const saveProfile = async (e) => {
     e.preventDefault(); setMsg(""); setError("");
-    try { await api.put("/me", f); await reloadMe(); setMsg("Profile saved."); } catch (err) { setError(err.message); }
+    try {
+      const body = { ...f, show_as: f.username.trim() ? f.show_as : "name" };
+      await api.put("/me", body); await reloadMe(); setMsg("Profile saved.");
+    } catch (err) { setError(err.message); }
   };
   const savePw = async (e) => {
     e.preventDefault(); setMsg(""); setError("");
@@ -31,6 +34,13 @@ export default function Profile() {
         <form className="card form" onSubmit={saveProfile}>
           <h2>Details</h2>
           <label>Full name<input value={f.full_name} onChange={(e) => setF({ ...f, full_name: e.target.value })} /></label>
+          <label>Username (optional)<input value={f.username} onChange={(e) => setF({ ...f, username: e.target.value.replace(/\s/g, "") })} placeholder="e.g. jokolie" autoCapitalize="off" autoComplete="nickname" /></label>
+          <fieldset className="show-as">
+            <legend>Show me in the app as</legend>
+            <label className="check"><input type="radio" name="show_as" checked={f.show_as !== "username"} onChange={() => setF({ ...f, show_as: "name" })} /> My full name{f.full_name ? ` (${f.full_name})` : ""}</label>
+            <label className="check"><input type="radio" name="show_as" checked={f.show_as === "username"} disabled={!f.username.trim()} onChange={() => setF({ ...f, show_as: "username" })} /> My username{f.username ? ` (${f.username})` : " (add one above)"}</label>
+            <span className="small muted">Shown at the top of the app, in lab notebooks, messages and activity. You still sign in with your email.</span>
+          </fieldset>
           <label>Position<input value={f.position} onChange={(e) => setF({ ...f, position: e.target.value })} placeholder="e.g. PhD student, 2nd year" /></label>
           <button>Save</button>
         </form>
